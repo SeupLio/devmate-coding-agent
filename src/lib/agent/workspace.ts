@@ -96,12 +96,29 @@ function copyDir(src: string, dest: string) {
 /**
  * 路径安全：将 Agent 给出的相对路径规范化，
  * 禁止任何形式的目录逃逸（..、绝对路径、符号链接）。
+ *
+ * 只做字符串前缀检查不够：沙箱内可以创建一个指向宿主目录的符号链接，
+ * 之后 `link/secret.txt` 在字符串上仍在沙箱内，实际却读写到宿主文件。
+ * 因此对「目标或最近存在的祖先」做 realpath 校验。
  */
 export function safeResolve(sessionId: string, relPath: string): string {
   const root = sessionDir(sessionId)
   const resolved = path.resolve(root, relPath.replace(/^[/\\]+/, ''))
   if (resolved !== root && !resolved.startsWith(root + path.sep)) {
     throw new Error(`路径越界（禁止访问沙箱外）: ${relPath}`)
+  }
+  const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : root
+  let probe = resolved
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe)
+    if (parent === probe) break
+    probe = parent
+  }
+  if (fs.existsSync(probe)) {
+    const real = fs.realpathSync(probe)
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+      throw new Error(`路径越界（符号链接指向沙箱外）: ${relPath}`)
+    }
   }
   return resolved
 }

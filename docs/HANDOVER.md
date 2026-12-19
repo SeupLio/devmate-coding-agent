@@ -16,7 +16,7 @@
 | 是什么 | **DevMate** —— 浏览器端 Coding Agent（对标 Claude Code 的产品形态） |
 | 技术栈 | Next.js 16（App Router）+ React + TypeScript + Prisma/SQLite + Bun |
 | 代码量 | `src/lib/agent` ≈ 3500 行、`src/lib/bench` ≈ 1100 行、`src/lib/eval` ≈ 1400 行、前端 ≈ 6000 行 |
-| 测试 | `bun test tests/agent.test.ts` → **209 通过 / 0 失败**；`bun run e2e` → **57/57** |
+| 测试 | `bun test tests/agent.test.ts` → **214 通过 / 0 失败**；`bun run e2e` → **57/57** |
 | 一句话卖点 | 用**真实仓库的真实修复提交**自动生成可验证任务，并以此证明并定位 Agent 的失败模式 |
 | 最大缺口 | 没有真实用户使用过；P4 层未在真实环境验证；沙箱不是容器 |
 
@@ -203,7 +203,7 @@ assets/                           # 沙箱模板（会被复制进每个会话�
 └── reference-solution/           # 灵敏度实验基线
 
 scripts/                          # CLI 工具（见 §5）
-tests/agent.test.ts               # 全部单测（136 条）
+tests/agent.test.ts               # 全部单测（214 条）
 docs/                             # 所有文档（见 §3）
 benchmarks/                       # 真实任务清单与报告
 traces/                           # 运行时 trace（已 gitignore）
@@ -628,7 +628,7 @@ cd E:/hc/devmate-coding-agent
 "$BUN" install && "$BUN" run db:push    # 首次
 "$BUN" run demo                          # 一键 demo ★
 "$BUN" run dev                           # 浏览器 UI
-"$BUN" test tests/agent.test.ts          # 单测（136 条）
+"$BUN" test tests/agent.test.ts          # 单测（214 条）
 "$NODE" node_modules/typescript/bin/tsc --noEmit -p tsconfig.json   # 类型检查
 "$BUN" run build                         # 生产构建
 "$BUN" run p0:smoke                      # 权限+审批+可观测性冒烟

@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🤖 DevMate — Browser-based Coding Agent
+# 🤖 DevMate — 可观察、可审批、可验证的 Coding Agent
 
-**在浏览器里给 Agent 一个编码任务，它自己读代码、改代码、跑测试、提交 Git —— 全程流式可视化。**
+**在浏览器里给 Agent 一个编码任务：它规划、读代码、改代码、跑测试、提交 Git；过程流式可见，危险操作需人工确认，结果由测试验收。**
 
 Next.js 16 · React 19 · TypeScript · LLM Tool Calling · SSE Streaming
 
@@ -10,63 +10,70 @@ Next.js 16 · React 19 · TypeScript · LLM Tool Calling · SSE Streaming
 
 ---
 
-## 这是什么？
+## 一句话主线
 
-DevMate 是一个从零实现的 **Coding Agent 全栈应用**，对标 Claude Code / Codex / CodeBuddy 的核心执行链路，做成「麻雀虽小、五脏俱全」的浏览器产品：
+> **把模型工具调用做成「用户可观察、结果可验证、危险操作有人类确认」的完整编码工作流。**
 
-> 你输入「修复 mathutils.js 中的 bug，使全部测试通过并提交」，
-> Agent 先**规划任务**，然后通过**工具调用**在沙箱里读文件、检索代码、写代码、运行测试、提交 Git，
-> 每一步都以**流式**呈现在界面上 —— 你能看到它在想什么、调了什么工具、改了哪行代码。
+DevMate 是一个从零实现的 Coding Agent 全栈应用：Agent 循环、工具层、权限与审批、可观测性、评测体系全部手写。它不是 LangChain Demo，也不是 API 套壳。
 
-它不是 LangChain Demo，也不是 API 套壳：Agent 循环、工具沙箱、上下文压缩、评测体系全部手写，约 **2000 行核心代码**。
+### 主线能力
 
-## 核心特性
+| 主线 | 实现 | 证据 |
+|---|---|---|
+| 可观察 | SSE 流式输出、工具调用时间线、trace/span、成本账本、失败诊断 | `bun run trace:report`、`docs/OBSERVABILITY-AND-PERMISSIONS.md` |
+| 可审批 | 4 种权限模式 + allow/deny 规则 + 敏感文件硬拦截 + 人在环审批 + 审计日志 | `src/lib/agent/permissions.ts`、`approvals.ts` |
+| 可验证 | 工具执行后跑测试、检查器只看最终事实；五层评测 + 外部基准 + 变异测试 | `docs/EVALUATION.md`、`docs/EXTERNAL-BENCHMARKS.md` |
+
+### 当前事实（单一事实来源）
+
+| 项 | 值 | 核对命令 |
+|---|---|---|
+| 内置工具 | **18 个** | `grep -c "name: '" src/lib/agent/tools.ts` |
+| 单元测试 | **214 条**，全部通过 | `bun test tests/agent.test.ts` |
+| 端到端自检 | 57 项断言 | `bun run e2e` |
+| CI | **配置已提供（`docs/ci.yml`），尚未在 GitHub Actions 启用** | 本地：`bun run typecheck && bun test tests/agent.test.ts && bun run build` |
+| 安全边界 | 默认本地模式非安全边界；容器模式可选（`DEVMATE_SANDBOX=container`，fail-closed） | `docs/SECURITY.md` |
+
+> 更细的事实与数字边界见 **[docs/FACTS.md](docs/FACTS.md)**；README 中所有数字以 FACTS.md 为准。
+
+## 核心特性（主线）
 
 | 能力 | 实现 |
 |---|---|
-| 🧭 **任务规划** | 结构化输出（JSON steps）先生成 3-6 步计划，前端步骤清单可视化 |
-| ✏️ **精确编辑** | **`edit_file`**（唯一性校验的字符串替换）+ **`multi_edit`**（原子多处替换）—— 对标 Claude Code，不再整文件重写 |
-| 📄 **文档产出** | **`generate_docx`**（Word 报告/方案）+ **`generate_pptx`**（PPT 汇报）—— 直接产出真正的 .docx / .pptx 交付物，工作区可下载 |
-| 🔧 **工具调用** | **18 个**沙箱工具：`list_files` / `read_file`(offset/limit) / `edit_file` / `multi_edit` / `write_file` / `glob` / `grep` / `search_ast` / `search_semantic` / `search_knowledge` / `run_command` / `run_tests` / `git_operation` / `review_diff` / `task` / `todo_write` / `generate_docx` / `generate_pptx` |
-| 🔌 **MCP 工具生态** | **运行时动态发现**外部 MCP 服务器的工具（`mcp__<server>__<tool>`），工具层不再写死；未配置时零开销 |
-| ⚡ **分级并发调度** | 工具按**副作用**分级：只读工具（read/grep/glob/AST/语义）并发执行，写操作与命令串行（避免互相踩）；MCP 工具需声明 `readOnlyHint` 才并发 |
-| 🧩 **子 Agent 委派** | `task` 工具把「调研型」子任务丢进**独立上下文**，只回传结论 —— 主上下文不被一堆文件全文挤爆。子 Agent 强制只用只读工具且**不能再派子 Agent**（防递归） |
-| 🔍 **代码评审** | `review_diff` 工具 + 评审面板。**两层设计**：确定性静态检查（硬编码密钥 / 调试残留 / 改实现没改测试 / 删断言）+ LLM 语义评审（正确性 / 边界 / 安全 / 性能 / API 设计）。让模型去查 `console.log` 既费 token 又会幻觉，所以能确定性判断的事不问 LLM |
-| 📚 **知识库检索（RAG）** | `search_knowledge` 工具检索工作区 `knowledge/` 里的团队文档（规范 / 架构 / FAQ）。与代码检索互补：`search_semantic` 找**代码**，`search_knowledge` 找**文档**。离线 TF-IDF，零依赖可复现 |
-| 🔀 **VCS 抽象层** | `VcsProvider` 接口 + `GitProvider`（完整）+ `PerforceProvider`（P4 命令映射，**未在真实 P4 环境验证**）。`VCS_PROVIDER=perforce` 切换 —— 为 JD 点名的「P4 管理」留口 |
-| 🖥 **跨端 WebView** | 宿主探测（浏览器 / Electron / UE / Maya）+ 统一桥接（剪贴板 / 打开文件 / 通知 / 主题）+ **显式降级**（能力缺失返回原因，不静默失败）。探测函数是纯函数，可用假 global 单测四种宿主 |
-| 🗜 **摘要式上下文压缩** | 超预算时用 LLM 把旧工具结果提炼成结构化事实（已确认事实 / 已改文件 / 关键位置 / 待办），只丢原文不丢信息；LLM 不可用时自动退回占位符方案 |
-| ✅ **CI 门禁** | GitHub Actions：typecheck + 136 条单测 + 生产构建。定义在 `docs/ci.yml`（**启用需 token 具备 `workflow` scope**，见文件头说明） |
-| 🧠 **思考可视化** | 推理模型的思考过程**流式**输出为独立折叠块，可在界面**一键显示/隐藏**（默认显示，避免"卡住不动"的错觉） |
-| ⚡ **按需规划** | 规划是一次完整 LLM 往返；`auto` 模式下短任务自动跳过（「重构斐波那契为迭代」不再空等一整个回合），界面可切 自动/开/关 |
-| 🔎 **三层检索** | `glob` 找文件 · `grep` 找文本（输出模式/glob 过滤/上下文行） · **`search_ast`** 答结构问题（谁定义/谁调用） · **`search_semantic`** 按语义召回（TF-IDF 向量余弦） |
-| ✅ **任务清单** | **`todo_write`** 结构化清单 + 前端面板实时展示进度（对标 TodoWrite） |
-| 🧠 **项目记忆** | 沙箱内 **`DEVmate.md`** 自动注入系统提示（对标 `CLAUDE.md`），交代项目约定与常用命令 |
-| 📡 **流式交互** | 服务端 SSE 事件流，token 级增量渲染 + 工具调用时间线交织输出 |
-| 🗜️ **上下文管理** | token 预算控制，超限时自动压缩早期工具结果，压缩事件可观测 |
-| 🛡️ **沙箱安全** | 每会话独立目录 + 独立 Git 仓库，路径规范化防 `..` 逃逸，命令白名单，子进程超时强杀 |
-| 📊 **效果评估** | 五层评测：单元测试 + 常规任务 + held-out 任务 + 难任务集（多文件/长链路/环境反馈）+ 对照实验 |
-| 🌍 **真实任务基准** | **SWE-bench 式**：从真实开源仓库的**真实修复提交**自动构建任务，FAIL_TO_PASS / PASS_TO_PASS 由机器推导验证（见 [docs/BENCHMARK.md](docs/BENCHMARK.md)） |
-| 🔬 **评测自检** | 变异测试攻击评测器本身：**11 个变异体**检出率 100%；发现并修复「删测试即可通过」「伪造期望值自洽」两类作弊盲区 |
-| 🩺 **失败诊断** | 失败模式分类：把「没通过」归类为 8 种可枚举模式（未改动 / 未验证 / 超步数 / 作弊 / API 异常 …），附证据与改进建议 |
-| 🧪 **工程质量** | **157 个**单元测试覆盖沙箱安全 / 工具执行 / 检索 / 编辑 / 上下文压缩 / 防作弊 / 失败分类 / 评测灵敏度 / 权限记忆 / 对话导航 |
-| 📌 **粘底滚动** | 流式输出自动跟随最新消息，用户往上翻阅时**不打断**；解除跟随后显示「回到底部」按钮（原来每个 token 都触发平滑滚动，动画互相打架导致"看不到新消息"） |
-| 🔁 **审批记忆** | 审批卡片可勾选「以后同类操作不再询问」→ 记进**会话级 allow 规则**。⚠️ 破坏性命令（`rm -rf`）与敏感文件仍在更前置的步骤被拦截，「记住」不会关掉这些闸门 |
-| 🧭 **对话节点导航** | 把每轮「提问 / 回复」标成可跳转节点，点击滚动到对应位置，带 scrollspy 高亮当前节点 —— 长对话里不用一路往上翻 |
-| 🛒 **电商服务商场景** | 把 Agent 能力迁移到电商业务，形成**从原始数据到可执行清单**的闭环：**数据清洗**（多种写法归一 / 异常值拦截 / 去重留痕 / CSV 结构性问题检出）→ **7 维标签打标**（带判定口径、置信度、复核标记）→ **经营诊断 + 任务推荐**（按「影响÷难度」排序）→ **话术生成 + SOP 硬红线质检** → **纠错回流**（归因到规则迭代）。含业务知识库 RAG、**Prompt 变体真实对比**（3 变体 × N 轮重复取均值，实测三者 0.89~0.93 且违规率 0%）、可交互「服务商工作台」面板与批量 CLI |
-| 📏 **打标评测体系** | **有 ground truth 才算得准不准**：24 条回归集（锁定口径）+ 10 条挑战集（用真实口语变体为难规则，暴露 3 处已知能力边界）；指标含 P/R/F1、**Cohen's Kappa**（口径可交接性）、**P@K / NDCG@K**（优先名单质量）、数据质量四维；阈值可配置 + 网格搜索校准（**如实报告「未达显著、易过拟合」**，不吹嘘调参收益）|
-| 🔁 **限流韧性** | LLM 层指数退避重试（429/5xx），长评测链路不中断 |
+| 🧭 **任务规划** | 结构化输出（JSON steps）生成 3-6 步计划；短任务可自动跳过 |
+| 🔧 **工具调用** | **18 个**沙箱工具：读/写/编辑/检索/命令/测试/Git/评审/子 Agent 等（完整清单见 `docs/FACTS.md`） |
+| ✏️ **精确编辑** | `edit_file`（唯一性校验的字符串替换）+ `multi_edit`（原子多处替换），不整文件重写 |
+| ⚡ **分级并发** | 只读工具并发、写操作与命令串行；MCP 工具需声明 `readOnlyHint` 才并发 |
+| 🛡️ **权限与审批** | 4 种模式 + allow/deny 规则 + 敏感文件硬拦截 + 破坏性操作审批 + 超时按拒绝 + 审计日志 |
+| 📡 **流式交互** | SSE 事件流：token 级增量、思考过程、工具调用时间线、工作区文件树 |
+| 📊 **可观测** | 一次任务 = trace，每次 LLM/工具 = span；成本账本（优先真实 usage）、P50/P95、工具失败率 |
+| ✅ **可验证** | 工具执行后跑测试；检查器只看最终事实；防作弊断言（删测试/伪造期望值会被拦住） |
+| 🧪 **评测体系** | 五层评测：单测 → 任务集 → 对照实验 → 灵敏度变异测试 → 失败模式分类 |
+| 🔍 **外部基准** | BFCL v4 适配（200 题）+ Aider polyglot JS（49 题）+ 6 条真实修复任务（均附边界声明） |
+| 🛡️ **安全边界** | 路径/符号链接校验、最小环境变量、命令白名单；容器模式可选（禁网/只读/丢 capability/资源上限） |
 
-> ⚠️ **生产落地评估见 [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md)** ——
-> 诚实列出当前设计里「demo 级」的部分（尤其是沙箱隔离、权限模型、可观测性）。
+### 扩展能力（非主线，按需了解）
+
+- **MCP 工具生态**：运行时动态发现外部 MCP 服务器工具（`mcp__<server>__<tool>`）
+- **子 Agent 委派**：`task` 工具，独立上下文 + 只读工具集 + 防递归
+- **代码评审**：`review_diff` 确定性静态检查 + LLM 语义评审
+- **知识库检索（RAG）**：`search_knowledge` 检索工作区 `knowledge/`
+- **文档产出**：`generate_docx` / `generate_pptx`
+- **VCS 抽象层**：Git 完整 + Perforce 命令映射（P4 未实机验证）
+- **跨端 WebView 适配**：浏览器 / Electron / UE / Maya 宿主探测与降级
+- **电商服务商场景**：数据清洗 → 7 维打标 → 经营诊断 → 话术质检 → 纠错回流（合成数据，业务效果未验证）
+
+> ⚠️ **生产落地与安全边界**：见 **[docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md)** 与 **[docs/SECURITY.md](docs/SECURITY.md)**。
+> 当前版本是本地单人 Demo；面向他人部署前必须启用容器模式并加认证/限流。
 
 ## 实测结果
 
 > 2026-09-26 在 Windows 11 / Node 22 / bun 1.4.2 上实际运行（非编造），
 > 模型 `qwen3.8-max`（OpenAI 兼容接口）。
+> **以下为当时的历史快照**（含当时的 53 条单测）；当前事实（214 条单测、18 个工具、CI 状态）以顶部「当前事实」与 [docs/FACTS.md](docs/FACTS.md) 为准。
 
 ```
-L1 单元测试：53/53 通过（bun test tests/agent.test.ts）
+L1 单元测试：53/53 通过（历史快照；当前为 214 条，见 docs/FACTS.md）
 
 L2 常规评测集：4/4 通过，100%（bun scripts/run-eval.ts --only default）
   ✓ 修复 mathutils 使全部测试通过
@@ -210,7 +217,7 @@ flowchart TB
     end
     subgraph Core["Agent 核心 · src/lib/agent"]
         LOOP["loop.ts · plan→act→observe 循环<br/>（async generator 事件流）"]
-        TOOLS["tools.ts · 9 个沙箱工具<br/>（白名单 + 路径逃逸防护 + 超时）"]
+        TOOLS["tools.ts · 18 个沙箱工具<br/>（白名单 + 路径/符号链接防护 + 超时 + 最小环境变量）"]
         SRCH["search.ts · AST 符号检索 + 向量语义检索"]
         CTX["context.ts · token 预算与压缩"]
         LLM["llm.ts · LLM 封装<br/>（SSE 解析 + tool_calls 分片累积 + 退避重试）"]
@@ -340,7 +347,7 @@ LLM_PROVIDER=zai
 命令行（不依赖界面）：
 
 ```bash
-bun test tests/agent.test.ts                 # L1 单元测试（67 条）
+bun test tests/agent.test.ts                 # L1 单元测试（214 条）
 bun scripts/run-agent.ts "修复 mathutils.js 的 bug 并提交"   # 单任务
 bun scripts/run-eval.ts --only default       # L2 常规评测集
 bun scripts/run-eval.ts --only holdout       # L2 held-out 评测集
@@ -356,7 +363,7 @@ bun scripts/check-sensitivity.ts             # L4 评测灵敏度（不需要 LL
 
 | 层 | 手段 | 回答什么问题 | 需要 LLM |
 |---|---|---|---|
-| L1 | **单元测试**（67 条） | 代码有没有坏？沙箱安全、工具、检索、压缩对不对？ | 否 |
+| L1 | **单元测试**（214 条） | 代码有没有坏？沙箱安全、工具、检索、压缩对不对？ | 否 |
 | L2 | **任务评测集**（4 常规 + 4 held-out + 3 难任务） | 端到端链路能不能跑通？能否泛化？跨文件任务行不行？ | 是 |
 | L3 | **对照实验**（7 组 + 裸模型） | 每个能力维度各自贡献多少？ | 是 |
 | L4 | **评测灵敏度**（11 变异体） | 评测本身是不是太松？ | **否** |
@@ -585,7 +592,10 @@ MCP 工具返回：2026/10/5 17:02:43（Asia/Shanghai）
 
 > ⚠️ **权限层不是沙箱**：`run_command` 白名单里有 `node`，而 node 是图灵完备的，
 > `node -e "require('fs').writeFileSync(...)"` 依然能绕过路径校验。
-> 权限是**纵深防御的一环**，真正的隔离要靠容器。详见
+> 权限是**纵深防御的一环**，真正的隔离要靠容器：设置 `DEVMATE_SANDBOX=container` 后，
+> 命令在禁网、只读根、丢弃全部 capability、资源受限的容器内执行，只挂载当前会话目录；
+> 容器不可用时 **fail-closed**。默认本地模式只适合本机单人 Demo。
+> 详见 **[docs/SECURITY.md](docs/SECURITY.md)** 与
 > **[docs/OBSERVABILITY-AND-PERMISSIONS.md](docs/OBSERVABILITY-AND-PERMISSIONS.md)** 第三节。
 
 ## 子 Agent 委派：上下文隔离的探索
@@ -653,7 +663,7 @@ src/
     api/workspace/[id]/route.ts  # 工作区文件树 / 文本预览 / 二进制下载（docx、pptx）
   lib/agent/                   # Agent 核心
     loop.ts                   # 执行循环（事件队列 + 并发泵 + 项目记忆注入 + 按需规划）
-    tools.ts                  # 15 个沙箱工具（edit_file/multi_edit/glob/grep/todo/docx/pptx…）
+    tools.ts                  # 18 个沙箱工具（edit_file/multi_edit/glob/grep/todo/docx/pptx…）
     search.ts                 # AST 符号检索 + TF-IDF 向量语义检索 + glob + grep
     docgen.ts                 # Word(.docx) / PPT(.pptx) 生成（docx + pptxgenjs）
     context.ts                # 上下文预算与压缩
@@ -707,7 +717,7 @@ src/
     use-stick-to-bottom.ts    # ★ 粘底滚动（流式跟随 + 用户上翻不打断）
   components/agent/            # ToolCallCard / WorkspacePanel / EvalPanel / ReviewPanel
                                # / HostBadge / ConversationNav（对话节点导航）
-tests/agent.test.ts            # 157 个单元测试
+tests/agent.test.ts            # 214 个单元测试
 scripts/run-agent.ts           # CLI 单任务入口
 scripts/run-eval.ts            # CLI 评测入口（--only default|holdout|hard, --repeat N）
 scripts/run-hard.ts            # CLI 难任务集评测（含失败模式报告）
@@ -773,7 +783,8 @@ assets/hard-reference/         # 难项目参考解（灵敏度实验基线）
 - [x] **人在环审批**：`ask` 时挂起等人工决定，超时按拒绝 + 审计日志
 - [x] **可观测性**：trace / span / 成本账本 / 缓存命中率 / 工具失败率（`trace.ts` / `trace-store.ts`）
 - [x] **摘要式上下文压缩**：LLM 提炼替代占位符截断，失败自动降级
-- [x] **CI 门禁**：typecheck + 单测 + 生产构建（`.github/workflows/ci.yml`）
+- [x] **提供 CI 配置**：typecheck + 单测 + 生产构建（`docs/ci.yml`，因 token 缺 `workflow` scope 暂未推到 `.github/workflows/`）
+- [ ] **在 GitHub Actions 启用 CI**：当前**未启用**；本地用 `bun run typecheck && bun test tests/agent.test.ts && bun run build` 等价验证
 - [x] **代码评审**：`review_diff` 工具 + 评审面板（确定性静态检查 + LLM 语义评审两层）
 - [x] **知识库检索 RAG**：`search_knowledge` 工具 + `/api/knowledge`（离线 TF-IDF）
 - [x] **VCS 抽象层**：Git 完整 + Perforce 命令映射（`VCS_PROVIDER` 切换；P4 未实机验证）
@@ -783,11 +794,12 @@ assets/hard-reference/         # 难项目参考解（灵敏度实验基线）
 - [x] **界面体验升级**（2026-11）：助手回复 Markdown 渲染（GFM 表格 / 代码块高亮 + 一键复制）；工具卡 diff 视图（edit/multi_edit 红绿对照、终端样式输出、执行耗时）；工作区代码预览语法高亮 + 行号；暗色模式一键切换；会话列表状态徽章 / 相对时间 / 删除（含磁盘工作区清理）；LLM 预检（未配置密钥时首屏引导，而不是发消息才报 500）
 - [x] **电商服务商垂直场景**：数据清洗 → 7 维打标 → 经营诊断 + 任务推荐 → 话术生成 + SOP 质检 → 纠错回流（含批量 CLI 与工作台面板）
 - [x] **Prompt 变体真实对比**：3 变体 × 3 轮重复取均值（`bun run ecom:compare -- --repeat 3`）；顺带发现「单次排名不可信」并修正了评测方法
-- [x] **端到端自检**：57 项断言、不依赖 LLM（`bun run e2e`），可作 CI 门禁
-- [ ] **真容器沙箱**：把「进程内 + 命令白名单」换成容器隔离（P0，见生产评估文档）
+- [x] **端到端自检**：57 项断言、不依赖 LLM（`bun run e2e`），可作本地回归门禁
+- [x] **容器隔离执行模式**：`DEVMATE_SANDBOX=container`（禁网/只读根/丢 capability/资源上限/只挂载会话目录；不可用时 fail-closed）；单测覆盖参数构造与 fail-closed，**未在真实 Docker 上端到端验证**
+- [ ] **真容器沙箱端到端验证**：在有 Docker 的 Linux 主机上跑通真实任务与攻击测试
 - [ ] **Hooks**：工具调用前后的自定义钩子
 - [ ] **prompt cache 友好的上下文布局**（实测命中率已有 90%，继续优化空间明确）
-- [ ] **真实部署 + 公开链接**（简历就绪度里最大的缺口：没人用过 = 没被验证过）
+- [ ] **真实部署 + 公开链接**：需先启用容器模式并加认证/限流；当前版本定位为本地单人 Demo，不面向公网多用户开放
 - [ ] **多框架对照**：与 LangChain / 其他 Agent 实现跑同一批任务
 - [ ] **多模型矩阵**：用成本账本对比不同模型的质量/成本/延迟
 - [ ] **向量检索升级**：TF-IDF → 真实 embedding（当前为离线确定性方案）

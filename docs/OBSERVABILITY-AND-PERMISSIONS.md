@@ -207,5 +207,5 @@ Agent 循环 ──ask──▶ requestApproval() 挂起
 ```bash
 bun run p0:smoke        # 权限闸门 + HITL 审批 + 可观测性 端到端冒烟
 bun run trace:report    # 可观测性报告（延迟分位 / 成本 / 瓶颈 / 工具失败率）
-bun test tests/agent.test.ts   # 104 条单测（含权限/审批/可观测性）
+bun test tests/agent.test.ts   # 214 条单测（含权限/审批/可观测性）
 ```

@@ -15,8 +15,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { safeResolve, sessionDir } from './workspace'
+import { buildContainerCommand, sandboxMode } from './sandbox'
 import {
   searchAst,
   searchSemantic,
@@ -783,32 +784,89 @@ export async function executeTool(
   }
 }
 
-/** 在沙箱目录内执行白名单命令（无 shell，参数数组直传），带超时控制 */
+/** 子进程只继承最小环境变量，避免把宿主密钥（API key 等）泄露给 Agent 命令 */
+const SANDBOX_ENV_KEYS = [
+  'PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'WINDIR', 'LANG', 'LC_ALL', 'LC_CTYPE',
+]
+
+function sandboxEnv(): NodeJS.ProcessEnv {
+  const env: Record<string, string | undefined> = {}
+  for (const key of SANDBOX_ENV_KEYS) {
+    if (process.env[key] !== undefined) env[key] = process.env[key]
+  }
+  env.GIT_AUTHOR_NAME = 'DevMate'
+  env.GIT_AUTHOR_EMAIL = 'devmate@local'
+  env.GIT_COMMITTER_NAME = 'DevMate'
+  env.GIT_COMMITTER_EMAIL = 'devmate@local'
+  return env as NodeJS.ProcessEnv
+}
+
+/** 在沙箱目录内执行白名单命令（无 shell，参数数组直传），带超时控制。
+ *
+ * 执行模式由 DEVMATE_SANDBOX 决定：
+ *  - `local`（默认）：宿主进程内执行，只做路径校验 + 命令白名单 + 最小环境变量；
+ *    这是开发/Demo 模式，**不是**安全边界。
+ *  - `container`：通过 Docker 在隔离容器内执行（禁网、只读根、capability 全丢、
+ *    资源上限、只挂载当前会话目录）；容器不可用时 fail-closed，不回退宿主。
+ */
 export function runInSandbox(
   sessionId: string,
   cmd: string[],
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve) => {
-    const child = spawn(cmd[0], cmd.slice(1), {
-      cwd: sessionDir(sessionId),
-      env: { ...process.env, GIT_AUTHOR_NAME: 'DevMate', GIT_AUTHOR_EMAIL: 'devmate@local', GIT_COMMITTER_NAME: 'DevMate', GIT_COMMITTER_EMAIL: 'devmate@local' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    const mode = sandboxMode()
+    const timeoutMs = Number(process.env.DEVMATE_COMMAND_TIMEOUT_MS) || COMMAND_TIMEOUT_MS
+    const containerArgs = mode === 'container' ? buildContainerCommand(sessionDir(sessionId), cmd) : null
+    const bin = containerArgs ? (process.env.DEVMATE_DOCKER_BIN || 'docker') : cmd[0]
+    const args = containerArgs ?? cmd.slice(1)
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(bin, args, {
+        cwd: containerArgs ? undefined : sessionDir(sessionId),
+        env: sandboxEnv(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+    } catch (err) {
+      const msg = mode === 'container'
+        ? `容器沙箱不可用（fail-closed）：${String(err)}`
+        : String(err)
+      resolve({ stdout: '', stderr: msg, code: -1 })
+      return
+    }
     let stdout = ''
     let stderr = ''
+    let settled = false
+    const finish = (code: number) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ stdout: truncate(stdout, 4000), stderr: truncate(stderr, 2000), code })
+    }
     const timer = setTimeout(() => {
       stdout += '\n[超时：命令被强制终止]'
       child.kill('SIGKILL')
-    }, COMMAND_TIMEOUT_MS)
-    child.stdout.on('data', (d) => (stdout += d.toString()))
-    child.stderr.on('data', (d) => (stderr += d.toString()))
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve({ stdout: truncate(stdout, 4000), stderr: truncate(stderr, 2000), code: code ?? -1 })
-    })
+      if (containerArgs) {
+        const nameIdx = containerArgs.indexOf('--name')
+        if (nameIdx >= 0 && containerArgs[nameIdx + 1]) {
+          try {
+            spawnSync(bin, ['rm', '-f', containerArgs[nameIdx + 1]], { stdio: 'ignore', windowsHide: true })
+          } catch {
+            /* 清理失败不影响超时返回 */
+          }
+        }
+      }
+      finish(-1)
+    }, timeoutMs)
+    child.stdout?.on('data', (d) => (stdout += d.toString()))
+    child.stderr?.on('data', (d) => (stderr += d.toString()))
+    child.on('close', (code) => finish(code ?? -1))
     child.on('error', (err) => {
-      clearTimeout(timer)
-      resolve({ stdout: '', stderr: String(err), code: -1 })
+      const msg = mode === 'container'
+        ? `容器沙箱不可用（fail-closed）：${String(err)}`
+        : String(err)
+      stderr += (stderr ? '\n' : '') + msg
+      finish(-1)
     })
   })
 }

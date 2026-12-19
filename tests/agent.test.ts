@@ -4,10 +4,12 @@
  * 运行：bun test tests/agent.test.ts
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, test, beforeAll } from 'bun:test'
 import { createWorkspace, safeResolve, sessionDir, workspaceExists } from '@/lib/agent/workspace'
-import { executeTool } from '@/lib/agent/tools'
+import { executeTool, runInSandbox } from '@/lib/agent/tools'
+import { buildContainerCommand } from '@/lib/agent/sandbox'
 import { compressContext, totalTokens, CONTEXT_TOKEN_BUDGET } from '@/lib/agent/context'
 import { estimateTokens } from '@/lib/agent/llm'
 import type { AgentEvent } from '@/lib/agent/loop'
@@ -36,6 +38,28 @@ describe('沙箱安全（safeResolve）', () => {
     const p = safeResolve(SID, '/etc/passwd')
     expect(p.startsWith(sessionDir(SID))).toBe(true)
     expect(p).not.toBe('/etc/passwd')
+  })
+
+  test('符号链接指向沙箱外时被拒绝（realpath 校验）', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dm-outside-'))
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'top-secret')
+    const link = path.join(sessionDir(SID), 'escape-link')
+    try {
+      fs.rmSync(link, { recursive: true, force: true })
+    } catch { /* ignore */ }
+    let created = false
+    try {
+      if (process.platform === 'win32') fs.symlinkSync(outside, link, 'junction')
+      else fs.symlinkSync(outside, link, 'dir')
+      created = true
+    } catch {
+      // 受限平台（无权限创建符号链接）跳过该断言，Linux CI 会执行
+    }
+    if (created) {
+      expect(() => safeResolve(SID, 'escape-link/secret.txt')).toThrow(/越界/)
+      fs.rmSync(link, { recursive: true, force: true })
+    }
+    fs.rmSync(outside, { recursive: true, force: true })
   })
 })
 
@@ -176,8 +200,64 @@ describe('工具执行', () => {
   })
 
   test('run_command 白名单内命令正常执行', async () => {
-    const out = await executeTool({ sessionId: SID }, 'run_command', { command: ['echo', 'hello-devmate'] })
+    const out = await executeTool(
+      { sessionId: SID },
+      'run_command',
+      { command: ['node', '-e', "console.log('hello-devmate')"] },
+    )
     expect(out).toContain('hello-devmate')
+  })
+
+  test('run_command 子进程不继承宿主密钥环境变量（最小环境）', async () => {
+    const key = 'DEVMATE_TEST_SECRET'
+    process.env[key] = 'should-not-leak'
+    try {
+      const out = await executeTool(
+        { sessionId: SID },
+        'run_command',
+        { command: ['node', '-e', `console.log(process.env.${key} || 'scrubbed')`] },
+      )
+      expect(out).toContain('scrubbed')
+      expect(out).not.toContain('should-not-leak')
+    } finally {
+      delete process.env[key]
+    }
+  })
+
+  test('容器沙箱命令包含隔离参数且只挂载会话目录', () => {
+    const args = buildContainerCommand('/tmp/session-x', ['node', '--test'], {
+      image: 'node:22',
+      name: 'dm-test',
+    })
+    expect(args.slice(0, 2)).toEqual(['run', '--rm'])
+    expect(args[args.indexOf('--network') + 1]).toBe('none')
+    expect(args).toContain('--read-only')
+    expect(args[args.indexOf('--cap-drop') + 1]).toBe('ALL')
+    expect(args[args.indexOf('--security-opt') + 1]).toBe('no-new-privileges')
+    expect(args[args.indexOf('--memory') + 1]).toBe('512m')
+    expect(args[args.indexOf('--cpus') + 1]).toBe('1')
+    expect(args[args.indexOf('--pids-limit') + 1]).toBe('128')
+    expect(args[args.indexOf('-v') + 1]).toBe('/tmp/session-x:/workspace:rw')
+    expect(args[args.indexOf('-w') + 1]).toBe('/workspace')
+    expect(args.slice(-2)).toEqual(['node', '--test'])
+    expect(args.join(' ')).not.toContain(process.env.OPENAI_API_KEY || '___never___')
+  })
+
+  test('容器模式不可用时 fail-closed（不静默回退宿主执行）', async () => {
+    const prevMode = process.env.DEVMATE_SANDBOX
+    const prevBin = process.env.DEVMATE_DOCKER_BIN
+    process.env.DEVMATE_SANDBOX = 'container'
+    process.env.DEVMATE_DOCKER_BIN = 'definitely-not-a-real-docker-binary-xyz'
+    try {
+      const r = await runInSandbox(SID, ['node', '-e', 'console.log(1)'])
+      expect(r.code).toBe(-1)
+      expect(r.stderr).toContain('容器沙箱不可用')
+    } finally {
+      if (prevMode === undefined) delete process.env.DEVMATE_SANDBOX
+      else process.env.DEVMATE_SANDBOX = prevMode
+      if (prevBin === undefined) delete process.env.DEVMATE_DOCKER_BIN
+      else process.env.DEVMATE_DOCKER_BIN = prevBin
+    }
   })
 
   test('git_operation status/diff/commit 全链路', async () => {
@@ -2460,5 +2540,26 @@ describe('打标口径与评测体系', () => {
     // n=24 且 6 个参数 → 必须诚实提示过拟合风险，且不宣称显著提升
     expect(r.caveat).toContain('过拟合')
     if (r.gain < 0.05) expect(r.significant).toBe(false)
+  })
+})
+
+describe('文档口径一致性（单一事实来源）', () => {
+  test('README 与 docs/FACTS.md 的数字/CI 状态一致，旧数字不得回潮', () => {
+    const readme = fs.readFileSync(path.join(process.cwd(), 'README.md'), 'utf-8')
+    const facts = fs.readFileSync(path.join(process.cwd(), 'docs', 'FACTS.md'), 'utf-8')
+    // 当前事实：18 个工具 / 214 条单测 / CI 配置已提供但未启用
+    expect(facts).toContain('18 个')
+    expect(facts).toContain('214 条')
+    expect(readme).toContain('18 个')
+    expect(readme).toContain('214 条')
+    expect(readme).toContain('尚未在 GitHub Actions 启用')
+    expect(readme).toContain('docs/FACTS.md')
+    // 旧数字 / 错误 CI 描述不得再出现
+    for (const stale of [
+      '9 个沙箱工具', '15 个沙箱工具', '157 个单元测试', '136 条单测', '67 条',
+      '53/53 通过（bun test', '.github/workflows/ci.yml',
+    ]) {
+      expect(readme).not.toContain(stale)
+    }
   })
 })

@@ -203,7 +203,8 @@ Docker 沙箱、CI 门禁、限流、密钥管理、E2E 测试。
 4. ✅ **子 Agent 委派**（上下文隔离）—— `src/lib/agent/subagent.ts` + `task` 工具
    只读工具集 + 防递归 + 结论明确标注「原文没进你的上下文」
 5. ✅ **摘要式上下文压缩** —— LLM 提炼替代占位符截断，失败自动降级
-6. ✅ **CI 门禁** —— `.github/workflows/ci.yml`：typecheck + 113 条单测 + 生产构建
+6. ✅ **CI 配置已提供** —— `docs/ci.yml`：typecheck + 214 条单测 + 生产构建
+   （**尚未在 GitHub Actions 启用**：当前 token 缺 `workflow` scope；本地可手动执行同样命令）
 
 **P1（下一步）**
 7. **真实部署 + 公网链接**（仍然是最大缺口）
@@ -212,7 +213,7 @@ Docker 沙箱、CI 门禁、限流、密钥管理、E2E 测试。
 
 **P2**
 10. 多模型矩阵 + 成本/延迟对比（有了成本账本，边际成本很低）
-11. Docker 沙箱（替换进程内白名单）
+11. Docker 沙箱：容器执行模式已实现（`DEVMATE_SANDBOX=container`，fail-closed），待在真实 Docker 上端到端验证
 
 ---
 

@@ -13,7 +13,7 @@
 cd E:/hc/devmate-coding-agent
 bun run e2e        # 端到端自检：44 项断言，不依赖 LLM
 bun run ecom       # 电商全链路：脏数据 → 清洗 → 打标 → 诊断
-bun test tests/agent.test.ts   # 单元测试：194 条
+bun test tests/agent.test.ts   # 单元测试：214 条
 ```
 
 `bun run e2e` 不依赖任何外部服务，**在任何机器上都应该 44/44 通过**。
@@ -139,7 +139,7 @@ OPENAI_MODEL=qwen3.8-max
 ## 5. 单元测试与质量门禁
 
 ```bash
-# 单元测试（194 条）
+# 单元测试（214 条）
 "$BUN" test tests/agent.test.ts
 
 # 类型检查（必须 0 错误）
