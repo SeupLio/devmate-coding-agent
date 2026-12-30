@@ -16,26 +16,26 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "DevMate — 浏览器端 Coding Agent",
+    default: "DevMate — Autonomous Coding Agent Workbench",
     template: "%s · DevMate",
   },
   description:
-    "在浏览器里给 Agent 一个编码任务：自主规划、工具调用、读写代码、跑测试、提交 Git，全程流式可视化。手写 Agent 循环 / 工具沙箱 / 上下文压缩 / 评测体系。",
+    "可观察、可审批、可验证的浏览器端 Coding Agent 工作台：结构化任务规划、18 工具沙箱执行、代码 Diff 评审、OTel 级轨迹观测与自动化回归评测。",
   keywords: [
     "DevMate",
     "Coding Agent",
-    "LLM",
+    "AI IDE",
     "Tool Calling",
-    "Agent",
-    "SSE Streaming",
+    "Sandbox",
+    "Observability",
     "Next.js",
     "TypeScript",
   ],
-  authors: [{ name: "DevMate" }],
+  authors: [{ name: "SeupLio" }],
   icons: { icon: "/logo.svg" },
   openGraph: {
-    title: "DevMate — 浏览器端 Coding Agent",
-    description: "自主规划 · 工具调用 · 跑测试 · 提交 Git，全程流式可视化",
+    title: "DevMate — Autonomous Coding Agent Workbench",
+    description: "自主规划 · 沙箱工具执行 · 审批护栏 · 轨迹观测",
     siteName: "DevMate",
     type: "website",
   },
@@ -49,9 +49,9 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
+        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground selection:bg-blue-500/20 selection:text-foreground`}
       >
-        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
           {children}
           <Toaster />
         </ThemeProvider>

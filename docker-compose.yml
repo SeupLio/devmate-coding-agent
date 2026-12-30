@@ -1,0 +1,31 @@
+services:
+  devmate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: devmate-coding-agent
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      # Optional access token for public deployments (protects mutating API routes)
+      DEVMATE_ACCESS_TOKEN: ${DEVMATE_ACCESS_TOKEN:-}
+      DEVMATE_SANDBOX: ${DEVMATE_SANDBOX:-local}
+    volumes:
+      - devmate_db:/app/db
+      - devmate_workspaces:/app/workspaces
+      - devmate_traces:/app/traces
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  devmate_db:
+  devmate_workspaces:
+  devmate_traces:

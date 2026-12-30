@@ -123,3 +123,28 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   }
   return NextResponse.json({ path: file, content: fs.readFileSync(resolved, 'utf-8'), size: stat.size })
 }
+
+const SENSITIVE_WRITE_RE = /(^|\/)(\.env(\..+)?|id_rsa|id_ed25519|credentials\..+|.*\.pem|.*\.key)$/i
+
+export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+  const { id } = await ctx.params
+  if (!workspaceExists(id)) return NextResponse.json({ error: '工作区不存在' }, { status: 404 })
+  const body = (await req.json().catch(() => null)) as { path?: string; content?: string } | null
+  const relPath = body?.path?.trim()
+  if (!relPath || typeof body?.content !== 'string') {
+    return NextResponse.json({ error: '缺少 path 或 content' }, { status: 400 })
+  }
+  if (SENSITIVE_WRITE_RE.test(relPath) || relPath.startsWith('.git/') || relPath === '.git') {
+    return NextResponse.json({ error: '禁止修改敏感或系统文件' }, { status: 403 })
+  }
+  const bytes = Buffer.byteLength(body.content, 'utf-8')
+  if (bytes > MAX_PREVIEW_BYTES) {
+    return NextResponse.json({ error: '文件内容超出单文件保存上限' }, { status: 413 })
+  }
+  const root = sessionDir(id)
+  const resolved = safeJoin(root, relPath)
+  if (!resolved) return NextResponse.json({ error: '路径越界' }, { status: 400 })
+  fs.mkdirSync(path.dirname(resolved), { recursive: true })
+  fs.writeFileSync(resolved, body.content, 'utf-8')
+  return NextResponse.json({ ok: true, path: relPath, size: bytes })
+}

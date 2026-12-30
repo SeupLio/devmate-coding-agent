@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.workbuddy-ai
+db/*.db
+db/*.db-journal
+workspaces
+traces
+reports
+*.log
+.env
+.env.local

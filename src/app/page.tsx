@@ -1,18 +1,15 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Separator } from '@/components/ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Textarea } from '@/components/ui/textarea'
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { ToolCallCard } from '@/components/agent/ToolCallCard'
 import { WorkspacePanel } from '@/components/agent/WorkspacePanel'
 import { EvalPanel } from '@/components/agent/EvalPanel'
 import { ReviewPanel } from '@/components/agent/ReviewPanel'
-import { EcomPanel } from '@/components/agent/EcomPanel'
+import { TracesPanel } from '@/components/agent/TracesPanel'
+import { CommandPalette } from '@/components/agent/CommandPalette'
 import { HostBadge } from '@/components/agent/HostBadge'
 import { ConversationNav } from '@/components/agent/ConversationNav'
 import { MarkdownView } from '@/components/agent/MarkdownView'
@@ -31,27 +28,59 @@ import type {
 import {
   Activity,
   AlertTriangle,
-  Bot,
+  ArrowUp,
   Brain,
-  GitBranch,
+  Check,
+  ChevronRight,
+  Command,
+  FlaskConical,
+  FolderCode,
   ListChecks,
+  Play,
   Plus,
-  Send,
+  ScanSearch,
+  Search,
+  Shield,
   ShieldAlert,
-  Sparkles,
   Square,
+  Terminal,
   Trash2,
   Zap,
 } from 'lucide-react'
 
-const QUICK_TASKS = [
-  '修复 mathutils.js 中的 bug，使全部测试通过并提交',
-  '新增 clamp(x, lo, hi) 函数并补充测试用例',
-  '将 fibonacci 重构为迭代实现，修正 n=0 边界',
+const STARTER_TASKS: { tag: string; title: string; prompt: string }[] = [
+  {
+    tag: 'BUG FIX',
+    title: '定位并修复 mathutils 边界缺陷',
+    prompt: '修复 mathutils.js 中的 bug，使全部测试通过并提交 Git',
+  },
+  {
+    tag: 'FEATURE',
+    title: '新增工具函数与单元测试',
+    prompt: '新增 clamp(x, lo, hi) 函数并补充边界值测试用例，运行测试验证',
+  },
+  {
+    tag: 'REFACTOR',
+    title: '迭代重构与性能安全校验',
+    prompt: '将 fibonacci 重构为 O(n) 迭代实现，修正 n=0 边界并做代码评审',
+  },
+  {
+    tag: 'AUDIT',
+    title: '全仓依赖与代码质量体检',
+    prompt: '遍历工作区文件，检查潜在边界错误与异常处理缺口，输出结构化整改清单',
+  },
+]
+
+const PERM_OPTIONS: { id: PermissionModeUI; label: string; hint: string }[] = [
+  { id: 'plan', label: '只读', hint: '仅读取分析，禁止写入与命令执行' },
+  { id: 'default', label: '审批', hint: '文件修改与终端命令需人工审批确认' },
+  { id: 'acceptEdits', label: '自动改', hint: '自动放行文件编辑，终端命令仍需审批' },
+  { id: 'bypassPermissions', label: '全放行', hint: '沙箱无拦截自动执行（仅限隔离环境）' },
 ]
 
 export default function Home() {
   const [sessions, setSessions] = useState<SessionInfo[]>([])
+  const [sessionFilter, setSessionFilter] = useState('')
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<UIMessage[]>([])
   const [task, setTask] = useState('')
@@ -62,17 +91,39 @@ export default function Home() {
   const [planMode, setPlanMode] = useState<'auto' | 'on' | 'off'>('auto')
   const [deepThinking, setDeepThinking] = useState(true)
   const [health, setHealth] = useState<HealthInfo | null>(null)
-  /** 权限模式（P0）：default 每次写/执行都问；plan 只读；acceptEdits 自动接受编辑 */
   const [permissionMode, setPermissionMode] = useState<PermissionModeUI>('default')
-  /** 当前是否处于一段连续的「思考」中（用于把同一次思考合并成一个块） */
+  const [rightTab, setRightTab] = useState<'files' | 'review' | 'traces' | 'eval'>('files')
+  const [cmdOpen, setCmdOpen] = useState(false)
   const reasoningOpenRef = useRef(false)
   const [fileRefreshKey, setFileRefreshKey] = useState(0)
+  const demoTimersRef = useRef<number[]>([])
 
-  /**
-   * 回传人工审批决定。
-   * 失败（多半是已超时）时**如实标记为 expired**，不假装成功 ——
-   * 因为后端超时是按「拒绝」处理的，UI 必须和后端一致。
-   */
+  const abortRef = useRef<AbortController | null>(null)
+
+  const clearDemoTimers = () => {
+    for (const id of demoTimersRef.current) window.clearTimeout(id)
+    demoTimersRef.current = []
+  }
+
+  const loadSessions = useCallback(async () => {
+    try {
+      const res = await fetch('/api/sessions')
+      const data = await res.json()
+      setSessions(data.sessions ?? [])
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  useEffect(() => {
+    loadSessions()
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h: HealthInfo | null) => setHealth(h))
+      .catch(() => setHealth(null))
+    return () => clearDemoTimers()
+  }, [loadSessions])
+
   const decideApproval = async (
     msgId: string,
     approvalId: string,
@@ -86,6 +137,7 @@ export default function Home() {
           : m,
       ),
     )
+    if (approvalId.startsWith('demo-')) return
     try {
       const r = await fetch('/api/approvals', {
         method: 'POST',
@@ -100,29 +152,9 @@ export default function Home() {
         )
       }
     } catch {
-      /* 网络异常：保持已标记的本地状态 */
+      /* keep local decision on network error */
     }
   }
-
-  const abortRef = useRef<AbortController | null>(null)
-
-  const loadSessions = useCallback(async () => {
-    const res = await fetch('/api/sessions')
-    const data = await res.json()
-    setSessions(data.sessions ?? [])
-  }, [])
-
-  useEffect(() => {
-    loadSessions()
-  }, [loadSessions])
-
-  // 启动预检：LLM 凭证 / 数据库是否就绪。未配置时给出引导，而不是让第一条消息撞 500。
-  useEffect(() => {
-    fetch('/api/health')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((h: HealthInfo | null) => setHealth(h))
-      .catch(() => setHealth(null))
-  }, [])
 
   const deleteSession = async (id: string) => {
     await fetch(`/api/sessions/${id}`, { method: 'DELETE' }).catch(() => null)
@@ -135,36 +167,34 @@ export default function Home() {
     loadSessions()
   }
 
-  // 「粘底」滚动：流式输出时自动跟到最新，但用户往上翻时不打断他
   const dep = messages.length + (messages[messages.length - 1]?.text?.length ?? 0)
   const { containerRef, pinned, showJumpButton, scrollToBottom } = useStickToBottom<HTMLDivElement>(dep)
 
   const openSession = async (id: string) => {
+    clearDemoTimers()
     const res = await fetch(`/api/sessions/${id}`)
     if (!res.ok) return
     const { session } = await res.json()
     setActiveId(id)
     setStats(null)
-    // 将持久化消息还原为 UI 消息。
-    // tool_call 与其 tool_result 是两条相邻记录 → 就地合并成一张带结果/耗时/成败的完整工具卡
+    setTodos([])
     const ui: UIMessage[] = []
     let msgIdx = 0
     for (const m of (session.messages ?? []) as Record<string, unknown>[]) {
-      const id = `h${msgIdx++}`
+      const mid = `h${msgIdx++}`
       if (m.role === 'user') {
-        ui.push({ id, kind: 'user', text: String(m.content) })
+        ui.push({ id: mid, kind: 'user', text: String(m.content) })
       } else if (m.role === 'assistant') {
         const text = String(m.content)
-        // [执行异常] 前缀是错误消息的持久化形态
-        if (text) ui.push({ id, kind: text.startsWith('[执行异常]') ? 'error' : 'assistant', text })
+        if (text) ui.push({ id: mid, kind: text.startsWith('[执行异常]') ? 'error' : 'assistant', text })
       } else if (m.role === 'plan') {
-        ui.push({ id, kind: 'plan', steps: JSON.parse(String(m.content || '[]')) as string[] })
+        ui.push({ id: mid, kind: 'plan', steps: JSON.parse(String(m.content || '[]')) as string[] })
       } else if (m.role === 'tool_call') {
         ui.push({
-          id,
+          id: mid,
           kind: 'tool',
           tool: {
-            id,
+            id: mid,
             name: String(m.content),
             args: JSON.parse(String(m.meta ?? '{}')),
             status: 'running',
@@ -175,7 +205,7 @@ export default function Home() {
         try {
           meta = JSON.parse(String(m.meta ?? '{}'))
         } catch {
-          /* 旧记录格式容错 */
+          /* legacy format */
         }
         for (let j = ui.length - 1; j >= 0; j--) {
           const prev = ui[j]
@@ -200,6 +230,7 @@ export default function Home() {
   }
 
   const newSession = async () => {
+    clearDemoTimers()
     const res = await fetch('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -214,7 +245,167 @@ export default function Home() {
     setFileRefreshKey((k) => k + 1)
   }
 
+  /** Interactive Demo Replay for visitors without an LLM key configured */
+  const runDemoReplay = () => {
+    if (running) return
+    clearDemoTimers()
+    setActiveId(null)
+    setStats(null)
+    setRunning(true)
+    setMessages([
+      { id: 'demo-u1', kind: 'user', text: '修复 mathutils.js 中 average([]) 返回 NaN 的边界 bug，补齐测试并提交 Git' },
+    ])
+    setTodos([
+      { content: '读取 mathutils.js 与测试文件定位根因', status: 'in_progress', activeForm: '正在读取 mathutils.js' },
+      { content: '修复空数组边界并返回 0', status: 'pending' },
+      { content: '补充单元测试并全量验证', status: 'pending' },
+      { content: '执行代码自检并提交 Git', status: 'pending' },
+    ])
+
+    const schedule = (ms: number, fn: () => void) => {
+      demoTimersRef.current.push(window.setTimeout(fn, ms))
+    }
+
+    schedule(350, () => {
+      setMessages((ms) => [
+        ...ms,
+        {
+          id: 'demo-p1',
+          kind: 'plan',
+          steps: [
+            '读取 src/mathutils.js 与 tests/mathutils.test.js，确认空数组输入路径',
+            '使用 edit_file 在 average() 入口增加空数组守卫',
+            '运行 run_tests 验证回归并通过新增边界用例',
+            '调用 git_operation 生成规范 commit 并记录 trace 指标',
+          ],
+        },
+      ])
+    })
+
+    schedule(850, () => {
+      setMessages((ms) => [
+        ...ms,
+        {
+          id: 'demo-t1',
+          kind: 'tool',
+          tool: {
+            id: 'dt1',
+            name: 'read_file',
+            args: { path: 'src/mathutils.js' },
+            status: 'done',
+            ok: true,
+            durationMs: 14,
+            result:
+              'export function average(nums) {\n  const sum = nums.reduce((a, b) => a + b, 0);\n  return sum / nums.length; // bug: empty array => 0 / 0 => NaN\n}',
+          },
+        },
+      ])
+      setTodos([
+        { content: '读取 mathutils.js 与测试文件定位根因', status: 'completed' },
+        { content: '修复空数组边界并返回 0', status: 'in_progress', activeForm: '正在精确编辑 src/mathutils.js' },
+        { content: '补充单元测试并全量验证', status: 'pending' },
+        { content: '执行代码自检并提交 Git', status: 'pending' },
+      ])
+    })
+
+    schedule(1450, () => {
+      setMessages((ms) => [
+        ...ms,
+        {
+          id: 'demo-t2',
+          kind: 'tool',
+          tool: {
+            id: 'dt2',
+            name: 'edit_file',
+            args: {
+              path: 'src/mathutils.js',
+              old_string: 'export function average(nums) {\n  const sum = nums.reduce((a, b) => a + b, 0);\n  return sum / nums.length;\n}',
+              new_string:
+                'export function average(nums) {\n  if (!Array.isArray(nums) || nums.length === 0) return 0;\n  const sum = nums.reduce((a, b) => a + b, 0);\n  return sum / nums.length;\n}',
+            },
+            status: 'done',
+            ok: true,
+            durationMs: 22,
+            result: '已精确替换 1 处（唯一性校验通过）',
+          },
+        },
+      ])
+    })
+
+    schedule(2100, () => {
+      setTodos([
+        { content: '读取 mathutils.js 与测试文件定位根因', status: 'completed' },
+        { content: '修复空数组边界并返回 0', status: 'completed' },
+        { content: '补充单元测试并全量验证', status: 'in_progress', activeForm: '正在沙箱中执行测试套件' },
+        { content: '执行代码自检并提交 Git', status: 'pending' },
+      ])
+      setMessages((ms) => [
+        ...ms,
+        {
+          id: 'demo-t3',
+          kind: 'tool',
+          tool: {
+            id: 'dt3',
+            name: 'run_tests',
+            args: { command: 'npm test' },
+            status: 'done',
+            ok: true,
+            durationMs: 642,
+            result:
+              'PASS tests/mathutils.test.js\n  ✓ average([2, 4, 6]) === 4 (2ms)\n  ✓ average([]) === 0 (1ms)\n  ✓ clamp bounds check (1ms)\n\nTest Suites: 1 passed, 1 total\nTests:       12 passed, 12 total',
+          },
+        },
+      ])
+    })
+
+    schedule(2750, () => {
+      setTodos([
+        { content: '读取 mathutils.js 与测试文件定位根因', status: 'completed' },
+        { content: '修复空数组边界并返回 0', status: 'completed' },
+        { content: '补充单元测试并全量验证', status: 'completed' },
+        { content: '执行代码自检并提交 Git', status: 'completed' },
+      ])
+      setMessages((ms) => [
+        ...ms,
+        {
+          id: 'demo-t4',
+          kind: 'tool',
+          tool: {
+            id: 'dt4',
+            name: 'git_operation',
+            args: { action: 'commit', args: '-m "fix(mathutils): guard empty array in average()"' },
+            status: 'done',
+            ok: true,
+            durationMs: 118,
+            result: '[main 9c4e2a1] fix(mathutils): guard empty array in average()\n 2 files changed, 8 insertions(+), 1 deletion(-)',
+          },
+        },
+        {
+          id: 'demo-tr',
+          kind: 'trace',
+          trace: {
+            traceId: 'demo-9c4e2a10f8b3',
+            durationMs: 3180,
+            costCny: 0.004,
+            totalTokens: 2840,
+            usageSource: 'api',
+            timeByKind: { plan: 420, llm: 1964, tool: 796 },
+          },
+        },
+        {
+          id: 'demo-a1',
+          kind: 'assistant',
+          text:
+            '已完成修复并提交到沙箱仓库：\n\n- **根因**：`average([])` 执行 `0 / 0` 产出 `NaN`。\n- **修改**：在 `src/mathutils.js` 中为非数组与空数组增加前置守卫，稳定返回 `0`。\n- **验证**：12/12 单元测试全部通过，提交哈希 `9c4e2a1`。',
+        },
+      ])
+      setStats({ steps: 4, toolCalls: 4, tokensUsed: 2840, durationMs: 3180, finished: true })
+      setRunning(false)
+    })
+  }
+
   const stop = () => {
+    clearDemoTimers()
     abortRef.current?.abort()
     setRunning(false)
   }
@@ -222,6 +413,7 @@ export default function Home() {
   const runTask = async () => {
     const text = task.trim()
     if (!text || running) return
+    clearDemoTimers()
     let sid = activeId
     if (!sid) {
       const res = await fetch('/api/sessions', {
@@ -255,6 +447,10 @@ export default function Home() {
         }),
         signal: controller.signal,
       })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
+        throw new Error(err.error ?? `请求失败 (${res.status})`)
+      }
       const reader = res.body?.getReader()
       if (!reader) throw new Error('无法建立流式连接')
       const decoder = new TextDecoder()
@@ -295,7 +491,6 @@ export default function Home() {
       const now = Date.now()
       switch (ev.type) {
         case 'reasoning':
-          // 同一次思考的增量合并到一个块里；遇到正文/工具调用就断开
           setMessages((ms) => {
             const last = ms[ms.length - 1]
             if (reasoningOpenRef.current && last?.kind === 'reasoning') {
@@ -345,12 +540,11 @@ export default function Home() {
             {
               id: `c${now}`,
               kind: 'context',
-              text: `上下文压缩：${ev.tokensBefore} → ${ev.tokensAfter} tokens（压缩 ${ev.compressedCount} 条历史工具结果）`,
+              text: `上下文压缩：${ev.tokensBefore} → ${ev.tokensAfter} tokens（折叠 ${ev.compressedCount} 条工具输出）`,
             },
           ])
           break
         case 'permission':
-          // 只提示被拒绝的（allow 每次都推会太吵）
           if (ev.action === 'deny') {
             setMessages((ms) => [
               ...ms,
@@ -396,7 +590,6 @@ export default function Home() {
           setStats(ev.stats)
           setMessages((ms) => {
             const last = ms[ms.length - 1]
-            // token 已流式输出过 → 用最终总结替换草稿，避免重复
             if (last?.kind === 'assistant') {
               return [...ms.slice(0, -1), { ...last, text: ev.summary || last.text }]
             }
@@ -410,342 +603,526 @@ export default function Home() {
     }
   }
 
+  const filteredSessions = useMemo(() => {
+    const q = sessionFilter.trim().toLowerCase()
+    if (!q) return sessions
+    return sessions.filter((s) => s.title.toLowerCase().includes(q))
+  }, [sessions, sessionFilter])
+
+  const inspectorNode = (
+    <Tabs
+      value={rightTab}
+      onValueChange={(v) => setRightTab(v as 'files' | 'review' | 'traces' | 'eval')}
+      className="flex h-full min-h-0 flex-col bg-sidebar/50"
+    >
+      <div className="shrink-0 border-b px-2.5 pt-2">
+        <TabsList className="grid h-8 w-full grid-cols-4 bg-muted/60 p-0.5">
+          <TabsTrigger value="files" className="gap-1 text-[11px] data-[state=active]:bg-background">
+            <FolderCode className="h-3 w-3" /> 工作区
+          </TabsTrigger>
+          <TabsTrigger value="review" className="gap-1 text-[11px] data-[state=active]:bg-background">
+            <ScanSearch className="h-3 w-3" /> 评审
+          </TabsTrigger>
+          <TabsTrigger value="traces" className="gap-1 text-[11px] data-[state=active]:bg-background">
+            <Activity className="h-3 w-3" /> 轨迹
+          </TabsTrigger>
+          <TabsTrigger value="eval" className="gap-1 text-[11px] data-[state=active]:bg-background">
+            <FlaskConical className="h-3 w-3" /> 评测
+          </TabsTrigger>
+        </TabsList>
+      </div>
+      <TabsContent value="files" className="mt-0 min-h-0 flex-1">
+        <WorkspacePanel sessionId={activeId} refreshKey={fileRefreshKey} />
+      </TabsContent>
+      <TabsContent value="review" className="mt-0 min-h-0 flex-1">
+        <ReviewPanel sessionId={activeId} />
+      </TabsContent>
+      <TabsContent value="traces" className="mt-0 min-h-0 flex-1">
+        <TracesPanel refreshKey={fileRefreshKey} />
+      </TabsContent>
+      <TabsContent value="eval" className="mt-0 min-h-0 flex-1">
+        <EvalPanel />
+      </TabsContent>
+    </Tabs>
+  )
+
   return (
-    <div className="flex h-screen min-h-0 flex-col bg-background">
-      {/* Header */}
-      <header className="flex shrink-0 items-center gap-3 border-b px-4 py-2.5">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white">
-          <Bot className="h-4.5 w-4.5" />
+    <div className="flex h-screen min-h-0 flex-col overflow-hidden bg-background">
+      {/* Precision 44px IDE Titlebar */}
+      <header className="flex h-11 shrink-0 items-center gap-3 border-b bg-sidebar px-3.5">
+        <div className="flex items-center gap-2">
+          <DevMateMark />
+          <span className="text-[13px] font-semibold tracking-tight text-foreground">DevMate</span>
+          <span className="hidden rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[9.5px] text-muted-foreground sm:inline">
+            WORKBENCH
+          </span>
         </div>
-        <div>
-          <h1 className="text-sm font-bold leading-tight">DevMate · 浏览器端 Coding Agent</h1>
-          <p className="text-[10px] text-muted-foreground">
-            Next.js 16 · React · TypeScript · Tool Calling · SSE 流式
-          </p>
-        </div>
-        <Badge variant="outline" className="ml-2 hidden gap-1 border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 sm:flex">
-          <GitBranch className="h-3 w-3" /> 沙箱 Git / 文件 / 终端 / 测试
-        </Badge>
-        {/* 跨端宿主徽标：显示当前跑在什么 WebView 里、哪些能力降级了 */}
-        <HostBadge />
-        <div className="ml-auto flex items-center gap-2">
+
+        {/* Center Command Palette Trigger */}
+        <button
+          onClick={() => setCmdOpen(true)}
+          className="mx-auto hidden h-7 w-full max-w-xs items-center gap-2 rounded-md border bg-background/80 px-2.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/20 hover:text-foreground md:flex"
+        >
+          <Search className="h-3 w-3 opacity-70" />
+          <span className="truncate">搜索会话、切换权限、跳转面板…</span>
+          <kbd className="ml-auto inline-flex items-center gap-0.5 rounded border bg-muted px-1 font-mono text-[9.5px]">
+            <Command className="h-2.5 w-2.5" />K
+          </kbd>
+        </button>
+
+        {/* Right Telemetry + Actions */}
+        <div className="ml-auto flex items-center gap-2 md:ml-0">
           {stats && (
-            <span className="hidden font-mono text-[10px] text-muted-foreground md:inline">
-              {stats.steps} 步 · {stats.toolCalls} 次工具 · ~{stats.tokensUsed} token · {(stats.durationMs / 1000).toFixed(1)}s
-            </span>
+            <div className="hidden items-center gap-2 rounded-md border bg-card px-2 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums xl:flex">
+              <span>{stats.steps} steps</span>
+              <span className="opacity-35">/</span>
+              <span>{stats.toolCalls} tools</span>
+              <span className="opacity-35">/</span>
+              <span>{stats.tokensUsed} tok</span>
+              <span className="opacity-35">/</span>
+              <span className="text-foreground">{(stats.durationMs / 1000).toFixed(1)}s</span>
+            </div>
           )}
+          <HostBadge />
           <HealthPill health={health} />
           <ThemeToggle />
-          <Button size="sm" variant="outline" onClick={newSession}>
-            <Plus className="h-3.5 w-3.5" /> 新任务
-          </Button>
+          <button
+            onClick={newSession}
+            className="inline-flex h-7 items-center gap-1 rounded-md bg-foreground px-2.5 text-[11px] font-medium text-background transition-opacity hover:opacity-90"
+          >
+            <Plus className="h-3 w-3" /> 新任务
+          </button>
         </div>
       </header>
 
-      {/* LLM 未配置时给引导（比让第一条消息撞 500 好得多） */}
-      <div className="shrink-0 px-4 pt-2">
-        <HealthBanner health={health} />
-      </div>
+      <HealthBanner health={health} onRunDemo={runDemoReplay} />
 
-      <div className="grid min-h-0 flex-1 grid-cols-12 gap-0">
-        {/* 左：会话列表 */}
-        <aside className="col-span-2 hidden min-h-0 flex-col border-r md:flex">
-          <ScrollArea className="min-h-0 flex-1 p-2">
-            {sessions.length === 0 && (
-              <p className="px-2 py-4 text-center text-xs text-muted-foreground">暂无会话</p>
-            )}
-            <ul className="space-y-1">
-              {sessions.map((s) => (
-                <li key={s.id} className="group relative">
-                  <button
-                    onClick={() => openSession(s.id)}
-                    className={`w-full rounded-md px-2 py-1.5 pr-6 text-left text-xs hover:bg-muted ${
-                      activeId === s.id ? 'bg-muted font-medium' : 'text-muted-foreground'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <SessionStatusDot status={s.status} />
-                      <span className="truncate">{s.title}</span>
-                    </span>
-                    <span className="mt-0.5 block truncate pl-3 text-[10px] opacity-60">
-                      {relTime(s.updatedAt)}
-                    </span>
-                  </button>
-                  <button
-                    onClick={() => deleteSession(s.id)}
-                    className="absolute right-1 top-1 hidden rounded p-1 text-muted-foreground/60 hover:bg-red-50 hover:text-red-500 group-hover:block dark:hover:bg-red-950/50"
-                    title="删除会话（连同沙箱工作区）"
-                    aria-label={`删除会话 ${s.title}`}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </ScrollArea>
-        </aside>
-
-        {/* 中：对话 */}
-        <main className="col-span-12 flex min-h-0 flex-col md:col-span-7">
-          <div ref={containerRef} className="relative min-h-0 flex-1">
-            <ScrollArea className="h-full p-4">
-              {todos.length > 0 && <TodoPanel todos={todos} />}
-              {messages.length === 0 && <EmptyState onPick={(t) => setTask(t)} health={health} />}
-              <div className="space-y-3">
-                {messages
-                  .filter((m) => showReasoning || m.kind !== 'reasoning')
-                  .map((m) => (
-                    <MessageRow key={m.id} message={m} onDecide={decideApproval} />
-                  ))}
-                {running && !messages.some((m) => m.kind === 'tool' && m.tool?.status === 'running') && (
-                  <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <Sparkles className="h-3.5 w-3.5 animate-pulse text-emerald-600" /> Agent 思考中…
-                  </p>
-                )}
+      {/* Desktop 3-Pane Resizable IDE Shell */}
+      <div className="hidden min-h-0 flex-1 md:block">
+        <ResizablePanelGroup direction="horizontal" className="h-full">
+          {/* Left: Session Sidebar */}
+          <ResizablePanel defaultSize={17} minSize={13} maxSize={26} className="flex min-h-0 flex-col bg-sidebar">
+            <div className="space-y-2 border-b p-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                  Sessions ({sessions.length})
+                </span>
               </div>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground/60" />
+                <input
+                  value={sessionFilter}
+                  onChange={(e) => setSessionFilter(e.target.value)}
+                  placeholder="检索历史会话…"
+                  className="h-7 w-full rounded-md border bg-background/70 pl-6 pr-2 text-[11px] outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-blue-500/60"
+                />
+              </div>
+            </div>
+
+            <ScrollArea className="min-h-0 flex-1 p-1.5">
+              {filteredSessions.length === 0 ? (
+                <p className="px-2 py-6 text-center text-[11px] text-muted-foreground">
+                  {sessionFilter ? '无匹配会话' : '暂无历史会话'}
+                </p>
+              ) : (
+                <ul className="space-y-0.5">
+                  {filteredSessions.map((s) => (
+                    <li key={s.id} className="group relative">
+                      <button
+                        onClick={() => openSession(s.id)}
+                        className={`w-full rounded-md px-2 py-1.5 pr-6 text-left transition-colors ${
+                          activeId === s.id
+                            ? 'bg-accent text-foreground'
+                            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 text-xs">
+                          <SessionStatusDot status={s.status} />
+                          <span className="truncate font-medium">{s.title}</span>
+                        </span>
+                        <span className="mt-0.5 block truncate pl-3 font-mono text-[9.5px] opacity-60 tabular-nums">
+                          {relTime(s.updatedAt)}
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => deleteSession(s.id)}
+                        className="absolute right-1.5 top-1.5 hidden rounded p-1 text-muted-foreground hover:bg-rose-500/15 hover:text-rose-500 group-hover:block"
+                        title="删除会话与沙箱"
+                        aria-label={`删除会话 ${s.title}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </ScrollArea>
 
-            {/* 对话节点导航：点问/答可跳转到对应位置 */}
-            <ConversationNav messages={messages} containerRef={containerRef} />
-
-            {/* 解除粘底且有新内容时，显示「回到底部」按钮（不粗暴地把用户拽回去） */}
-            {!pinned && (
-              <button
-                onClick={scrollToBottom}
-                className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-background/95 px-3 py-1 text-[11px] text-muted-foreground shadow-md backdrop-blur transition-colors hover:bg-muted"
-                title={showJumpButton ? '有新内容，点击回到最新' : '回到最新'}
-              >
-                ↓ {showJumpButton ? '有新消息' : '回到最新'}
-              </button>
-            )}
-          </div>
-          <Separator />
-          <div className="shrink-0 space-y-2 p-3">
-            <Textarea
-              value={task}
-              onChange={(e) => setTask(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) runTask()
-              }}
-              placeholder="描述任务，如：修复 mathutils.js 的 bug 并提交（⌘+Enter 发送）"
-              rows={2}
-              disabled={running}
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              {/* P0：权限模式。写/执行类操作是否需要人工确认，由它决定 */}
-              <div
-                className="flex items-center overflow-hidden rounded-full border"
-                title="权限模式：默认=写/执行都要确认；自动改=自动接受文件编辑；只读=只出方案；全放行=不拦截（慎用）"
-              >
-                {(
-                  [
-                    ['default', '默认'],
-                    ['acceptEdits', '自动改'],
-                    ['plan', '只读'],
-                    ['bypassPermissions', '全放行'],
-                  ] as [PermissionModeUI, string][]
-                ).map(([m, label]) => (
-                  <button
-                    key={m}
-                    onClick={() => setPermissionMode(m)}
-                    className={`px-2 py-0.5 text-[10px] transition-colors ${
-                      permissionMode === m
-                        ? m === 'bypassPermissions'
-                          ? 'bg-red-500 text-white'
-                          : 'bg-sky-500 text-white'
-                        : 'text-muted-foreground hover:bg-muted'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <button
-                onClick={() => setDeepThinking((v) => !v)}
-                className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
-                  deepThinking
-                    ? 'border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
-                    : 'border-muted text-muted-foreground'
-                }`}
-                title="关闭后请求带 enable_thinking=false，响应约快 2×；复杂任务准确率可能下降"
-              >
-                <Zap className="h-3 w-3" />
-                {deepThinking ? '深度思考' : '快速模式'}
-              </button>
-              <button
-                onClick={() => setShowReasoning((v) => !v)}
-                className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
-                  showReasoning
-                    ? 'border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-700 dark:bg-violet-950/40 dark:text-violet-300'
-                    : 'border-muted text-muted-foreground'
-                }`}
-                title="是否展示模型的思考过程"
-              >
-                <Brain className="h-3 w-3" />
-                {showReasoning ? '显示思考' : '隐藏思考'}
-              </button>
-              <span className="text-[10px] text-muted-foreground">任务规划</span>
-              <div className="flex overflow-hidden rounded-full border">
-                {(
-                  [
-                    ['auto', '自动'],
-                    ['on', '开'],
-                    ['off', '关'],
-                  ] as const
-                ).map(([k, label]) => (
-                  <button
-                    key={k}
-                    onClick={() => setPlanMode(k)}
-                    className={`px-2 py-0.5 text-[10px] ${
-                      planMode === k ? 'bg-emerald-600 text-white' : 'text-muted-foreground'
-                    }`}
-                    title={k === 'auto' ? '短任务自动跳过规划（更快）' : k === 'on' ? '总是先规划' : '从不规划'}
-                  >
-                    {label}
-                  </button>
-                ))}
+            <div className="border-t px-3 py-2 font-mono text-[10px] text-muted-foreground">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1">
+                  <Shield className="h-3 w-3 text-blue-500" /> 护栏策略
+                </span>
+                <span className="text-foreground">{PERM_OPTIONS.find((p) => p.id === permissionMode)?.label}</span>
               </div>
             </div>
-            <div className="flex items-center justify-between">
-              <p className="text-[10px] text-muted-foreground">
-                Agent 将在独立沙箱内读写文件、执行命令、跑测试并提交 Git
-              </p>
-              {running ? (
-                <Button size="sm" variant="destructive" onClick={stop}>
-                  <Square className="h-3.5 w-3.5" /> 停止
-                </Button>
-              ) : (
-                <Button size="sm" onClick={runTask} disabled={!task.trim()}>
-                  <Send className="h-3.5 w-3.5" /> 执行
-                </Button>
+          </ResizablePanel>
+
+          <ResizableHandle className="bg-border/80 transition-colors hover:bg-blue-500/50" />
+
+          {/* Center: Linear Engineering Activity Stream + Composer Dock */}
+          <ResizablePanel defaultSize={49} minSize={32} className="flex min-h-0 flex-col bg-background">
+            <div ref={containerRef} className="relative min-h-0 flex-1">
+              <ScrollArea className="h-full">
+                <div className="mx-auto max-w-3xl px-5 py-5">
+                  {todos.length > 0 && <TodoPanel todos={todos} />}
+                  {messages.length === 0 ? (
+                    <EmptyState
+                      onPick={(t) => setTask(t)}
+                      onRunDemo={runDemoReplay}
+                      health={health}
+                    />
+                  ) : (
+                    <div className="space-y-3.5">
+                      {messages
+                        .filter((m) => showReasoning || m.kind !== 'reasoning')
+                        .map((m) => (
+                          <MessageRow key={m.id} message={m} onDecide={decideApproval} />
+                        ))}
+                      {running && !messages.some((m) => m.kind === 'tool' && m.tool?.status === 'running') && (
+                        <div className="flex items-center gap-2 pl-1 font-mono text-[11px] text-muted-foreground">
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
+                          Agent 正在推理与规划下一步工具调用…
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </ScrollArea>
+
+              <ConversationNav messages={messages} containerRef={containerRef} />
+
+              {!pinned && (
+                <button
+                  onClick={scrollToBottom}
+                  className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-popover/95 px-3 py-1 font-mono text-[10.5px] text-foreground shadow-lg backdrop-blur transition-colors hover:bg-accent"
+                >
+                  ↓ {showJumpButton ? '有新输出' : '回到底部'}
+                </button>
               )}
             </div>
-          </div>
-        </main>
 
-        {/* 右：工作区 / 评测 */}
-        <aside className="col-span-12 min-h-0 border-l md:col-span-3">
-          <Tabs defaultValue="files" className="flex h-full min-h-0 flex-col">
-            <TabsList className="mx-3 mt-2 grid w-auto grid-cols-4 shrink-0">
-              <TabsTrigger value="files" className="text-xs">工作区</TabsTrigger>
-              <TabsTrigger value="review" className="text-xs">评审</TabsTrigger>
-              <TabsTrigger value="ecom" className="text-xs">电商</TabsTrigger>
-              <TabsTrigger value="eval" className="text-xs">评测</TabsTrigger>
-            </TabsList>
-            <TabsContent value="files" className="min-h-0 flex-1 mt-0">
-              <WorkspacePanel sessionId={activeId} refreshKey={fileRefreshKey} />
-            </TabsContent>
-            <TabsContent value="review" className="min-h-0 flex-1 mt-0 overflow-auto">
-              <ReviewPanel sessionId={activeId} />
-            </TabsContent>
-            <TabsContent value="ecom" className="min-h-0 flex-1 mt-0 overflow-auto">
-              <EcomPanel />
-            </TabsContent>
-            <TabsContent value="eval" className="min-h-0 flex-1 mt-0 overflow-auto">
-              <EvalPanel />
-            </TabsContent>
-          </Tabs>
-        </aside>
+            {/* Unified Elevated IDE Composer Dock */}
+            <div className="shrink-0 border-t bg-background/95 px-4 py-3">
+              <div className="mx-auto max-w-3xl overflow-hidden rounded-xl border bg-card shadow-xs transition-colors focus-within:border-blue-500/50">
+                <textarea
+                  value={task}
+                  onChange={(e) => setTask(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault()
+                      runTask()
+                    }
+                  }}
+                  placeholder="下达编码指令，如：重构认证中间件并补充边界单元测试…（⌘/Ctrl + Enter 执行）"
+                  rows={2}
+                  disabled={running}
+                  className="w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[13px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/65"
+                />
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 bg-muted/25 px-2.5 py-1.5">
+                  {/* Segmented Permission Gate */}
+                  <div
+                    className="inline-flex items-center rounded-md border bg-background p-0.5"
+                    title="执行权限护栏"
+                  >
+                    {PERM_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPermissionMode(opt.id)}
+                        title={opt.hint}
+                        className={`rounded px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                          permissionMode === opt.id
+                            ? opt.id === 'bypassPermissions'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-blue-600 text-white'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setDeepThinking((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition-colors ${
+                      deepThinking
+                        ? 'border-amber-500/35 bg-amber-500/10 text-amber-500 dark:text-amber-300'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                    }`}
+                    title="开启后启用深度推理链"
+                  >
+                    <Zap className="h-3 w-3" />
+                    {deepThinking ? '深度思考' : '快速'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowReasoning((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition-colors ${
+                      showReasoning
+                        ? 'border-violet-500/35 bg-violet-500/10 text-violet-500 dark:text-violet-300'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Brain className="h-3 w-3" />
+                    推理链
+                  </button>
+
+                  <div className="inline-flex items-center rounded-md border bg-background p-0.5 text-[10.5px]">
+                    {(
+                      [
+                        ['auto', '自动规划'],
+                        ['on', '强规划'],
+                        ['off', '直连'],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setPlanMode(k)}
+                        className={`rounded px-1.5 py-0.5 transition-colors ${
+                          planMode === k ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="ml-auto flex items-center gap-1.5">
+                    {running ? (
+                      <button
+                        type="button"
+                        onClick={stop}
+                        className="inline-flex h-7 items-center gap-1 rounded-md bg-rose-600 px-2.5 text-[11px] font-medium text-white transition-colors hover:bg-rose-500"
+                      >
+                        <Square className="h-3 w-3 fill-current" /> 中止
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={runTask}
+                        disabled={!task.trim()}
+                        className="inline-flex h-7 items-center gap-1 rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-35"
+                      >
+                        执行 <ArrowUp className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </ResizablePanel>
+
+          <ResizableHandle className="bg-border/80 transition-colors hover:bg-blue-500/50" />
+
+          {/* Right: 4-Tab Coding Agent Inspector */}
+          <ResizablePanel defaultSize={34} minSize={24} maxSize={48} className="min-h-0">
+            {inspectorNode}
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </div>
+
+      {/* Mobile stacked fallback */}
+      <div className="flex min-h-0 flex-1 flex-col md:hidden">
+        <div className="min-h-0 flex-1 overflow-auto p-3">
+          {messages.length === 0 ? (
+            <EmptyState onPick={(t) => setTask(t)} onRunDemo={runDemoReplay} health={health} />
+          ) : (
+            <div className="space-y-3">
+              {messages
+                .filter((m) => showReasoning || m.kind !== 'reasoning')
+                .map((m) => (
+                  <MessageRow key={m.id} message={m} onDecide={decideApproval} />
+                ))}
+            </div>
+          )}
+        </div>
+        <div className="border-t p-2.5">
+          <div className="flex gap-2">
+            <input
+              value={task}
+              onChange={(e) => setTask(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && runTask()}
+              placeholder="输入编码任务…"
+              className="flex-1 rounded-md border bg-card px-3 py-1.5 text-xs outline-none"
+            />
+            <button
+              onClick={running ? stop : runTask}
+              className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white"
+            >
+              {running ? '停止' : '执行'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <CommandPalette
+        open={cmdOpen}
+        onOpenChange={setCmdOpen}
+        sessions={sessions}
+        onNewSession={newSession}
+        onOpenSession={openSession}
+        onRunDemoReplay={runDemoReplay}
+        onSetPermission={setPermissionMode}
+        onToggleThinking={() => setDeepThinking((v) => !v)}
+        onToggleReasoning={() => setShowReasoning((v) => !v)}
+        onSelectTab={setRightTab}
+        deepThinking={deepThinking}
+        showReasoning={showReasoning}
+      />
     </div>
   )
 }
 
-/** 会话状态点：运行中=琥珀脉冲，完成=绿，出错=红 */
+function DevMateMark() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" className="shrink-0" aria-hidden="true">
+      <rect x="2" y="2" width="20" height="20" rx="5" className="fill-blue-600/15 stroke-blue-500/60" strokeWidth="1.5" />
+      <path d="M8 9L11.5 12L8 15" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M13 15H16.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 function SessionStatusDot({ status }: { status: string }) {
   if (status === 'running') {
-    return <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" title="进行中" />
+    return <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" title="执行中" />
   }
   if (status === 'error') {
-    return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" title="出错" />
+    return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" title="出错" />
   }
-  return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" title="已完成" />
+  return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" title="就绪" />
 }
 
 function relTime(iso: string): string {
   const t = new Date(iso).getTime()
   if (Number.isNaN(t)) return ''
   const diff = Date.now() - t
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
-  return `${Math.floor(diff / 86_400_000)} 天前`
+  if (diff < 60_000) return 'just now'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`
+  return `${Math.floor(diff / 86_400_000)}d ago`
 }
 
-function EmptyState({ onPick, health }: { onPick: (t: string) => void; health: HealthInfo | null }) {
+function EmptyState({
+  onPick,
+  onRunDemo,
+  health,
+}: {
+  onPick: (t: string) => void
+  onRunDemo: () => void
+  health: HealthInfo | null
+}) {
   return (
-    <div className="flex flex-col items-center gap-4 py-12 text-center">
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-600/10">
-        <Bot className="h-6 w-6 text-emerald-600" />
-      </div>
-      <div>
-        <h2 className="text-base font-bold">给 Agent 一个编码任务</h2>
-        <p className="mx-auto mt-1 max-w-sm text-xs text-muted-foreground">
-          DevMate 会先规划，再通过工具调用在沙箱中读代码、改代码、跑测试、提交 Git，
-          全程流式可视化。
+    <div className="ide-grid-backdrop rounded-2xl border bg-card/40 px-6 py-10">
+      <div className="mx-auto max-w-xl">
+        <div className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-widest text-blue-500">
+          <Terminal className="h-3.5 w-3.5" />
+          Autonomous Sandbox Runtime · 18 Tools
+        </div>
+        <h1 className="mt-2.5 text-2xl font-semibold tracking-tight text-foreground">
+          让编码任务在可观察、可审批的沙箱中闭环落地。
+        </h1>
+        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+          输入目标后，DevMate 将自动生成执行计划、在隔离工作区精确修改代码、运行测试套件验收，并在危险写操作前弹出人工审批闸门。
+          {health?.llm.configured && (
+            <span className="ml-1 font-mono text-[11px] text-foreground/80">
+              [{health.llm.provider} · {health.llm.model}]
+            </span>
+          )}
         </p>
-        {health?.llm.configured && (
-          <p className="mt-1.5 text-[10px] text-muted-foreground/70">
-            当前模型：{health.llm.model}
-            <span className="mx-1">·</span>provider：{health.llm.provider}
-          </p>
-        )}
-      </div>
-      <div className="flex flex-wrap justify-center gap-1.5 text-[10px] text-muted-foreground/80">
-        <span className="rounded-full border px-2 py-0.5">① 结构化规划</span>
-        <span className="rounded-full border px-2 py-0.5">② 工具调用（文件/终端/Git/测试）</span>
-        <span className="rounded-full border px-2 py-0.5">③ 自查 + 提交</span>
-      </div>
-      <div className="flex flex-wrap justify-center gap-2">
-        {QUICK_TASKS.map((t) => (
+
+        <div className="mt-5 flex flex-wrap items-center gap-2">
           <button
-            key={t}
-            onClick={() => onPick(t)}
-            className="rounded-full border px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-emerald-300 hover:text-emerald-700 dark:hover:border-emerald-700 dark:hover:text-emerald-300"
+            onClick={onRunDemo}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-500"
           >
-            {t}
+            <Play className="h-3 w-3 fill-current" /> 交互式回放完整编码轨迹
           </button>
-        ))}
+          <span className="font-mono text-[10.5px] text-muted-foreground">
+            无需配置 API Key 即可体验 Plan → Diff → Test → Trace 全流程
+          </span>
+        </div>
+
+        <div className="mt-7 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {STARTER_TASKS.map((item) => (
+            <button
+              key={item.title}
+              onClick={() => onPick(item.prompt)}
+              className="group rounded-xl border bg-card p-3 text-left transition-all hover:border-blue-500/45 hover:bg-accent/40"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[9.5px] font-semibold tracking-wider text-blue-500">
+                  {item.tag}
+                </span>
+                <ChevronRight className="h-3 w-3 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+              </div>
+              <p className="mt-1 text-xs font-medium text-foreground">{item.title}</p>
+              <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">{item.prompt}</p>
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   )
 }
 
-/** 任务清单（对标 Claude Code 的 TodoWrite 展示） */
 function TodoPanel({ todos }: { todos: TodoItemUI[] }) {
   const done = todos.filter((t) => t.status === 'completed').length
+  const pct = todos.length ? Math.round((done / todos.length) * 100) : 0
   return (
-    <Card className="mb-3 border-sky-200 bg-sky-50/50 shadow-none dark:border-sky-800 dark:bg-sky-950/30">
-      <CardHeader className="flex flex-row items-center gap-2 py-2">
-        <ListChecks className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-        <CardTitle className="text-xs">任务清单</CardTitle>
-        <span className="ml-auto text-[10px] text-muted-foreground">
+    <div className="mb-4 rounded-xl border bg-card p-3">
+      <div className="flex items-center gap-2">
+        <ListChecks className="h-3.5 w-3.5 text-blue-500" />
+        <span className="text-xs font-semibold">执行清单</span>
+        <div className="mx-2 h-1 flex-1 overflow-hidden rounded-full bg-muted">
+          <div className="h-full bg-blue-500 transition-all duration-300" style={{ width: `${pct}%` }} />
+        </div>
+        <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
           {done}/{todos.length}
         </span>
-      </CardHeader>
-      <CardContent className="pt-0">
-        <ul className="space-y-0.5 text-xs">
-          {todos.map((t, i) => (
-            <li key={i} className="flex items-start gap-2">
-              <span className="mt-[1px] w-3 shrink-0 text-center">
-                {t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▶' : '○'}
-              </span>
-              <span
-                className={
-                  t.status === 'completed'
-                    ? 'text-muted-foreground line-through'
-                    : t.status === 'in_progress'
-                      ? 'font-medium text-sky-700 dark:text-sky-300'
-                      : 'text-muted-foreground'
-                }
-              >
-                {t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </CardContent>
-    </Card>
+      </div>
+      <ul className="mt-2 space-y-1 text-xs">
+        {todos.map((t, i) => (
+          <li key={i} className="flex items-center gap-2">
+            <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center font-mono text-[10px]">
+              {t.status === 'completed' ? (
+                <Check className="h-3 w-3 text-emerald-500" />
+              ) : t.status === 'in_progress' ? (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
+              ) : (
+                <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/30" />
+              )}
+            </span>
+            <span
+              className={
+                t.status === 'completed'
+                  ? 'text-muted-foreground line-through'
+                  : t.status === 'in_progress'
+                    ? 'font-medium text-foreground'
+                    : 'text-muted-foreground'
+              }
+            >
+              {t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 
@@ -756,173 +1133,179 @@ function MessageRow({
   message: UIMessage
   onDecide?: (msgId: string, approvalId: string, decision: 'allow' | 'deny', remember?: boolean) => void
 }) {
-  // 审批卡片用：勾选后「允许/拒绝」会附带 remember，让同类操作只确认一次
   const [rememberChoice, setRememberChoice] = useState(false)
+
+  /* Directive Card instead of chat bubble */
   if (message.kind === 'user') {
     return (
-      <div className="flex justify-end" data-msg-id={message.id}>
-        <div className="max-w-[85%] rounded-lg bg-emerald-600 px-3 py-2 text-xs text-white">
-          <p className="whitespace-pre-wrap break-words">{message.text}</p>
+      <div
+        data-msg-id={message.id}
+        className="rounded-lg border border-blue-500/25 border-l-2 border-l-blue-500 bg-card px-3.5 py-2.5"
+      >
+        <div className="mb-1 font-mono text-[9.5px] font-semibold uppercase tracking-wider text-blue-500">
+          Directive
         </div>
+        <p className="whitespace-pre-wrap break-words text-[13px] font-medium leading-relaxed text-foreground">
+          {message.text}
+        </p>
       </div>
     )
   }
+
+  /* Clean editorial canvas response */
   if (message.kind === 'assistant') {
     return (
-      <div className="flex items-start gap-2" data-msg-id={message.id}>
-        <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-muted">
-          <Bot className="h-3.5 w-3.5 text-emerald-600" />
-        </div>
-        {/* 助手回复按 Markdown 渲染（标题/列表/表格/代码高亮），而不是裸文本 */}
-        <div className="max-w-[85%] rounded-lg bg-muted px-3 py-2 text-xs leading-relaxed">
-          <MarkdownView text={message.text ?? ''} />
-        </div>
+      <div data-msg-id={message.id} className="rounded-lg border bg-card/50 px-4 py-3 text-[12.5px] leading-relaxed">
+        <MarkdownView text={message.text ?? ''} />
       </div>
     )
   }
+
   if (message.kind === 'reasoning') {
     return (
-      <details className="rounded-md border border-dashed bg-muted/30 px-3 py-1.5">
-        <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[11px] text-muted-foreground">
-          <Brain className="h-3.5 w-3.5 text-violet-500" />
-          思考过程
-          <span className="text-[10px] opacity-60">（点击展开/收起）</span>
+      <details className="rounded-lg border bg-card/40 px-3 py-2">
+        <summary className="flex cursor-pointer select-none items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
+          <Brain className="h-3.5 w-3.5 text-violet-400" />
+          <span>Reasoning Trace</span>
+          <span className="ml-auto text-[10px] opacity-60">点击展开</span>
         </summary>
-        <div className="mt-1.5 max-h-72 overflow-auto whitespace-pre-wrap break-words border-t pt-1.5 font-mono text-[11px] leading-relaxed text-muted-foreground">
+        <div className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words border-t pt-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
           {message.text}
         </div>
       </details>
     )
   }
+
   if (message.kind === 'tool' && message.tool) {
     return <ToolCallCard tool={message.tool} />
   }
-  // ===== P0：人在环审批卡片 =====
+
   if (message.kind === 'approval' && message.approval) {
     const a = message.approval
-    const tone =
-      a.risk === 'destructive'
-        ? 'border-red-300 bg-red-50/60 dark:border-red-800 dark:bg-red-950/40'
-        : 'border-amber-300 bg-amber-50/60 dark:border-amber-800 dark:bg-amber-950/40'
+    const destructive = a.risk === 'destructive'
     return (
-      <Card className={`shadow-none ${tone}`}>
-        <CardHeader className="flex flex-row items-center gap-2 py-2">
-          <ShieldAlert
-            className={`h-4 w-4 ${a.risk === 'destructive' ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'}`}
-          />
-          <CardTitle className="text-xs">需要你确认（{a.risk}）</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-2 pt-0">
-          <p className="text-xs text-muted-foreground">{a.reason}</p>
-          <pre className="max-h-32 overflow-auto rounded bg-background/70 p-2 font-mono text-[10px] leading-relaxed">
-            {a.tool}
-            {'\n'}
-            {JSON.stringify(a.args, null, 2)}
-          </pre>
-          {a.status === 'pending' ? (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  className="h-7 text-[11px]"
-                  onClick={() => onDecide?.(message.id, a.id, 'allow', rememberChoice)}
-                >
-                  允许{rememberChoice ? '（并记住）' : ''}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 text-[11px]"
-                  onClick={() => onDecide?.(message.id, a.id, 'deny', rememberChoice)}
-                >
-                  拒绝{rememberChoice ? '（并记住）' : ''}
-                </Button>
-                <span className="self-center text-[10px] text-muted-foreground">
-                  超时未处理将按<b>拒绝</b>处理
-                </span>
-              </div>
-              <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-muted-foreground">
-                <input
-                  type="checkbox"
-                  className="h-3 w-3 accent-emerald-600"
-                  checked={rememberChoice}
-                  onChange={(e) => setRememberChoice(e.target.checked)}
-                />
-                记住：以后同类 <span className="font-mono">{a.tool}</span> 操作不再询问
-                <span className="text-[9px] opacity-70">（危险命令仍会拦截）</span>
-              </label>
-            </div>
-          ) : (
-            <p className="text-[11px] font-medium">
-              {a.status === 'allowed' ? '✓ 已允许' : a.status === 'denied' ? '✗ 已拒绝' : '⚠ 已超时（按拒绝处理）'}
-            </p>
-          )}
-        </CardContent>
-      </Card>
-    )
-  }
-  if (message.kind === 'permission_denied') {
-    return (
-      <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50/50 px-3 py-2 dark:border-red-800 dark:bg-red-950/40">
-        <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400" />
-        <p className="text-[11px] text-red-700 dark:text-red-300">权限拦截 —— {message.text}</p>
+      <div
+        className={`rounded-lg border p-3 ${
+          destructive
+            ? 'border-rose-500/40 bg-rose-500/8'
+            : 'border-amber-500/40 bg-amber-500/8'
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          <ShieldAlert className={`h-4 w-4 ${destructive ? 'text-rose-500' : 'text-amber-500'}`} />
+          <span className="text-xs font-semibold">人工审批闸门 · {a.risk.toUpperCase()}</span>
+          <span className="ml-auto font-mono text-[10px] text-muted-foreground">{a.tool}</span>
+        </div>
+        <p className="mt-1.5 text-xs text-muted-foreground">{a.reason}</p>
+        <pre className="mt-2 max-h-32 overflow-auto rounded-md border border-white/10 bg-[#0b0c10] p-2 font-mono text-[10.5px] leading-relaxed text-zinc-200">
+          {JSON.stringify(a.args, null, 2)}
+        </pre>
+        {a.status === 'pending' ? (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => onDecide?.(message.id, a.id, 'allow', rememberChoice)}
+              className="rounded-md bg-blue-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-blue-500"
+            >
+              允许执行{rememberChoice ? '并记住' : ''}
+            </button>
+            <button
+              onClick={() => onDecide?.(message.id, a.id, 'deny', rememberChoice)}
+              className="rounded-md border bg-background px-3 py-1 text-[11px] font-medium hover:bg-accent"
+            >
+              拒绝
+            </button>
+            <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-[10.5px] text-muted-foreground">
+              <input
+                type="checkbox"
+                className="h-3 w-3 accent-blue-600"
+                checked={rememberChoice}
+                onChange={(e) => setRememberChoice(e.target.checked)}
+              />
+              同类 <span className="font-mono">{a.tool}</span> 免问
+            </label>
+          </div>
+        ) : (
+          <p className="mt-2 font-mono text-[11px] font-medium">
+            {a.status === 'allowed' ? '✓ ALLOWED' : a.status === 'denied' ? '✗ DENIED' : '⚠ EXPIRED (DENIED)'}
+          </p>
+        )}
       </div>
     )
   }
-  // ===== P0：可观测性摘要 =====
+
+  if (message.kind === 'permission_denied') {
+    return (
+      <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/8 px-3 py-2">
+        <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
+        <p className="text-xs text-rose-400">权限护栏已拦截：{message.text}</p>
+      </div>
+    )
+  }
+
   if (message.kind === 'trace' && message.trace) {
     const t = message.trace
     const kinds = Object.entries(t.timeByKind).sort((a, b) => b[1] - a[1])
     const total = kinds.reduce((a, [, v]) => a + v, 0) || 1
     return (
-      <details className="rounded-md border border-dashed bg-muted/30 px-3 py-1.5">
-        <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[10px] text-muted-foreground">
-          <Activity className="h-3 w-3 text-sky-500" />
-          trace {t.traceId.slice(0, 8)}｜{(t.durationMs / 1000).toFixed(1)}s｜{t.totalTokens} token
-          {t.usageSource === 'api' ? '' : `（${t.usageSource}）`}
+      <details className="rounded-lg border bg-card/50 px-3 py-2">
+        <summary className="flex cursor-pointer select-none items-center gap-2 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+          <Activity className="h-3 w-3 text-blue-500" />
+          <span>trace {t.traceId.slice(0, 10)}</span>
+          <span>·</span>
+          <span>{(t.durationMs / 1000).toFixed(2)}s</span>
+          <span>·</span>
+          <span>{t.totalTokens} tok</span>
+          {t.usageSource !== 'api' && <span>({t.usageSource})</span>}
         </summary>
-        <div className="mt-1.5 space-y-0.5 border-t pt-1.5 text-[10px] text-muted-foreground">
+        <div className="mt-2 space-y-1.5 border-t pt-2 font-mono text-[10px] text-muted-foreground tabular-nums">
           {kinds.map(([k, v]) => (
             <div key={k} className="flex items-center gap-2">
-              <span className="w-8">{k}</span>
-              <span className="h-1.5 rounded bg-sky-400/60" style={{ width: `${(v / total) * 140}px` }} />
-              <span>{(v / 1000).toFixed(1)}s</span>
+              <span className="w-10 uppercase">{k}</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+                <div className="h-full rounded-full bg-blue-500/80" style={{ width: `${(v / total) * 100}%` }} />
+              </div>
+              <span className="w-12 text-right">{(v / 1000).toFixed(2)}s</span>
             </div>
           ))}
         </div>
       </details>
     )
   }
+
   if (message.kind === 'plan') {
     return (
-      <Card className="border-emerald-200 bg-emerald-50/50 shadow-none dark:border-emerald-800 dark:bg-emerald-950/30">
-        <CardHeader className="flex flex-row items-center gap-2 py-2">
-          <ListChecks className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-          <CardTitle className="text-xs">任务规划</CardTitle>
-        </CardHeader>
-        <CardContent className="pt-0">
-          <ol className="list-inside list-decimal space-y-0.5 marker:text-emerald-600 text-xs text-muted-foreground dark:marker:text-emerald-400">
-            {(message.steps ?? []).map((s, i) => (
-              <li key={i}>{s}</li>
-            ))}
-          </ol>
-        </CardContent>
-      </Card>
+      <div className="rounded-lg border bg-card p-3">
+        <div className="mb-1.5 flex items-center gap-2">
+          <ListChecks className="h-3.5 w-3.5 text-blue-500" />
+          <span className="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-foreground">
+            Execution Plan
+          </span>
+        </div>
+        <ol className="list-inside list-decimal space-y-1 text-xs leading-relaxed text-muted-foreground marker:font-mono marker:text-blue-500">
+          {(message.steps ?? []).map((s, i) => (
+            <li key={i}>{s}</li>
+          ))}
+        </ol>
+      </div>
     )
   }
+
   if (message.kind === 'context') {
     return (
-      <p className="rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+      <div className="rounded-md border border-amber-500/25 bg-amber-500/8 px-3 py-1.5 font-mono text-[11px] text-amber-400">
         ⤴ {message.text}
-      </p>
+      </div>
     )
   }
+
   if (message.kind === 'error') {
     return (
-      <p className="flex items-start gap-1.5 rounded bg-red-50 px-2 py-1.5 text-xs text-red-600 dark:bg-red-950/40 dark:text-red-400">
-        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" /> {message.text}
-      </p>
+      <div className="flex items-start gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>{message.text}</span>
+      </div>
     )
   }
+
   return null
 }

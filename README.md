@@ -31,7 +31,7 @@ DevMate 是一个从零实现的 Coding Agent 全栈应用：Agent 循环、工�
 | 内置工具 | **18 个** | `grep -c "name: '" src/lib/agent/tools.ts` |
 | 单元测试 | **214 条**，全部通过 | `bun test tests/agent.test.ts` |
 | 端到端自检 | 57 项断言 | `bun run e2e` |
-| CI | **配置已提供（`docs/ci.yml`），尚未在 GitHub Actions 启用** | 本地：`bun run typecheck && bun test tests/agent.test.ts && bun run build` |
+| CI | **已启用 GitHub Actions（`.github/workflows/ci.yml`）** | 本地：`bun run typecheck && bun test tests/agent.test.ts && bun run build` |
 | 安全边界 | 默认本地模式非安全边界；容器模式可选（`DEVMATE_SANDBOX=container`，fail-closed） | `docs/SECURITY.md` |
 
 > 更细的事实与数字边界见 **[docs/FACTS.md](docs/FACTS.md)**；README 中所有数字以 FACTS.md 为准。
@@ -46,7 +46,9 @@ DevMate 是一个从零实现的 Coding Agent 全栈应用：Agent 循环、工�
 | ⚡ **分级并发** | 只读工具并发、写操作与命令串行；MCP 工具需声明 `readOnlyHint` 才并发 |
 | 🛡️ **权限与审批** | 4 种模式 + allow/deny 规则 + 敏感文件硬拦截 + 破坏性操作审批 + 超时按拒绝 + 审计日志 |
 | 📡 **流式交互** | SSE 事件流：token 级增量、思考过程、工具调用时间线、工作区文件树 |
-| 📊 **可观测** | 一次任务 = trace，每次 LLM/工具 = span；成本账本（优先真实 usage）、P50/P95、工具失败率 |
+| 📊 **可观测** | 一次任务 = trace，每次 LLM/工具 = span；成本账本（优先真实 usage）、P50/P95、工具失败率、前端内置 Span 瀑布流观测台 |
+| 💻 **IDE 工作台** | 三栏可拖拽布局、`⌘K` 全局命令面板、浏览器内沙箱文件编辑保存（`PUT /api/workspace/[id]`）、无 API Key 一键交互式任务回放 |
+| 🐳 **公网部署安全** | 多阶段 `Dockerfile` + `docker-compose.yml` + `src/middleware.ts` 安全响应头与可选 `DEVMATE_ACCESS_TOKEN` 写接口保护 + MIT 许可 |
 | ✅ **可验证** | 工具执行后跑测试；检查器只看最终事实；防作弊断言（删测试/伪造期望值会被拦住） |
 | 🧪 **评测体系** | 五层评测：单测 → 任务集 → 对照实验 → 灵敏度变异测试 → 失败模式分类 |
 | 🔍 **外部基准** | BFCL v4 适配（200 题）+ Aider polyglot JS（49 题）+ 6 条真实修复任务（均附边界声明） |
